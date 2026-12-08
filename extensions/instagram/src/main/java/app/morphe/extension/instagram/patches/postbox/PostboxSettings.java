@@ -52,7 +52,7 @@ public final class PostboxSettings {
         String[] forcedSwitches = {
                 Settings.HIDE_SUGGESTED_CONTENT.key,
                 Settings.DISABLE_EXPLORE.key,
-                Settings.DISABLE_DISCOVER_PEOPLE.key,
+                Settings.hideSuggestedAccounts().key,
                 Settings.DISABLE_REELS_SCROLLING.key,
                 Settings.DISABLE_SWIPE_TO_CREATE.key,
         };
