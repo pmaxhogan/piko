@@ -9,6 +9,7 @@ import app.morphe.patcher.Fingerprint
 import app.morphe.patcher.extensions.InstructionExtensions.addInstruction
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructionsWithLabels
 import app.morphe.patcher.extensions.InstructionExtensions.getInstruction
+import app.morphe.patcher.extensions.InstructionExtensions.instructions
 import app.morphe.patcher.extensions.InstructionExtensions.replaceInstruction
 import app.morphe.patcher.patch.PatchException
 import app.morphe.patcher.patch.booleanOption
@@ -19,7 +20,9 @@ import app.morphe.patcher.util.findFreeRegister
 import app.morphe.patcher.util.getReference
 import app.morphe.util.indexOfFirstInstruction
 import com.android.tools.smali.dexlib2.Opcode
+import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.TwoRegisterInstruction
+import com.android.tools.smali.dexlib2.iface.reference.FieldReference
 import com.android.tools.smali.dexlib2.iface.reference.MethodReference
 import org.w3c.dom.Element
 
@@ -27,6 +30,7 @@ private const val TL_PACKAGE = "$PATCHES_DESCRIPTOR/timelimit"
 private const val TL_CLASS = "$TL_PACKAGE/TimeLimit;"
 private const val BUILD_VALUES_TYPE = "Lapp/morphe/extension/twitter/patches/timelimit/BuildValues;"
 private const val JAVA_PACKAGE = "app.morphe.extension.twitter.patches.timelimit"
+private const val PREFERENCE_TYPE = "Landroidx/preference/Preference;"
 
 /** The hard ceiling; a build cannot be configured above it whatever the option says. */
 private const val ABSOLUTE_MAX_MINUTES = 120
@@ -137,9 +141,24 @@ val dailyTimeLimitPatch =
             }
 
             // 2. Route the settings-list row to the config screen (same site Piko hooks for its row).
+            //
+            // The read of the preference key is looked up in the method as it stands now, not
+            // taken from the fingerprint's match index: Piko's settings patch runs first (it is a
+            // dependency) and, since piko 3.12, swaps the method for a copy with extra
+            // instructions at the top, so the index recorded at match time points at a
+            // different instruction.
             SettingsPreferenceFingerprint.let {
                 it.method.apply {
-                    val index = it.instructionMatches.first().index
+                    val keyReads = instructions.withIndex().filter { (_, instruction) ->
+                        val field = (instruction as? ReferenceInstruction)?.reference as? FieldReference
+                        instruction.opcode == Opcode.IGET_OBJECT &&
+                            field?.definingClass == PREFERENCE_TYPE && field.type == "Ljava/lang/String;"
+                    }
+                    val index = keyReads.firstOrNull()?.index
+                        ?: throw PatchException(
+                            "Daily time limit: $definingClass->$name no longer reads a String field of " +
+                                "$PREFERENCE_TYPE, so the settings row has nowhere to hook",
+                        )
                     val register = getInstruction<TwoRegisterInstruction>(index).registerA
                     val freeRegister = findFreeRegister(index + 1, register)
                     addInstructionsWithLabels(
@@ -153,6 +172,24 @@ val dailyTimeLimitPatch =
                             :vx_not_ours
                             nop
                         """,
+                    )
+                }
+
+                // The edit must be in the method the class will be written with. A fingerprint
+                // that handed back a method another patch has since replaced would take the edit
+                // without complaint and ship a settings row that opens nothing.
+                val live = mutableClassDefBy(it.method.definingClass).methods.filter { candidate ->
+                    candidate.name == it.method.name &&
+                        candidate.parameterTypes.map(CharSequence::toString) == listOf(PREFERENCE_TYPE)
+                }
+                val hooked = live.size == 1 && live.single().instructions.any { instruction ->
+                    val call = (instruction as? ReferenceInstruction)?.reference as? MethodReference
+                    call?.definingClass == TL_CLASS && call.name == "onSettingsPrefClick"
+                }
+                if (!hooked) {
+                    throw PatchException(
+                        "Daily time limit: the settings row hook is not in the live " +
+                            "${it.method.definingClass}->${it.method.name} (${live.size} candidates)",
                     )
                 }
             }
