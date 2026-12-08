@@ -6,13 +6,15 @@
 
 package app.crimera.patches.instagram.misc.theme
 
-import app.morphe.patcher.patch.ResourcePatchContext
+import app.morphe.patcher.patch.document
+import app.morphe.patcher.patch.packageMetadata
+import app.morphe.patcher.patch.resourceFile
 import app.morphe.util.findElementByAttributeValueOrThrow
+import org.w3c.dom.Document
+import org.w3c.dom.Element
 import java.io.File
 import java.io.FileWriter
 import java.nio.file.Files
-import org.w3c.dom.Document
-import org.w3c.dom.Element
 
 private const val STOCK_PRISM_OVERFLOW_STAMP_BACKGROUND =
     "piko_stock_prism_overflow_stamp_background"
@@ -24,8 +26,14 @@ private const val STOCK_CREATION_BUTTON_BACKGROUND = "#ff191c1f"
 private const val STOCK_CLIPS_COMPOSER_BACKGROUND =
     "piko_stock_clips_composer_background"
 private const val STOCK_CLIPS_COMPOSER_BACKGROUND_COLOR = "#ff25292e"
-// This GM3 elevation color and its consumers were removed in newer Instagram resources.
-private const val LEGACY_SURFACE_TINT = "baseline_neutral_10_with_surface_tint_dark_alpha_14"
+private const val STORY_LOADING_BACKGROUND = "piko_story_loading_background"
+private const val STOCK_STORY_LOADING_BACKGROUND = "#ff25292e"
+// Instagram inlines or drops these aliases in some releases.
+private val optionalStockColors = setOf(
+    "baseline_neutral_10_with_surface_tint_dark_alpha_14",
+    "abc_decor_view_status_guard_light",
+    "igds_primary_background",
+)
 
 internal data class Api31BaseSnapshot(
     val dayColors: Map<String, String>,
@@ -45,6 +53,26 @@ private val onMediaAttrsPointingAtGuardLight =
         "sc_primary_icon_on_media",
         "sc_primary_text_on_media",
         "sc_always_white",
+    )
+
+// Instagram 456 shares CardView white between these previously themed surfaces and foregrounds.
+private val themedWhiteSurfaceAttrs =
+    setOf(
+        "colorSurface",
+        "igds_color_bio_pill_active_background",
+        "igds_color_clips_tab_inverted_background",
+        "igds_color_cta_banner_background",
+        "igds_color_elevated_background",
+        "igds_color_elevated_background_intent_card",
+        "igds_color_meta_ai_card_background",
+        "igds_color_pill_active_background",
+        "igds_color_primary_background",
+        "igds_color_prism_card_background",
+        "igds_color_prism_pill_active_background",
+        "igds_color_sticker_background",
+        "sc_card_background",
+        "sc_popover_background",
+        "sc_surface_background",
     )
 
 private val amoledDayOverrides =
@@ -77,7 +105,7 @@ private val materialYouCreationButtonMappings =
         CREATION_BUTTON_BACKGROUND to "@android:color/system_neutral2_800",
     )
 
-internal fun Document.forceWhiteOnMediaChromeItems() {
+private fun Document.remapSurfaceAndMediaColors() {
     val items = getElementsByTagName("item")
     for (index in 0 until items.length) {
         val item = items.item(index) as? Element ?: continue
@@ -89,6 +117,8 @@ internal fun Document.forceWhiteOnMediaChromeItems() {
             item.textContent == "@color/abc_decor_view_status_guard_light"
         ) {
             item.textContent = "@color/bds_white"
+        } else if (name in themedWhiteSurfaceAttrs && item.textContent == "@color/cardview_light_background") {
+            item.textContent = "@color/background_floating_material_light"
         }
     }
 }
@@ -123,7 +153,7 @@ internal fun Document.preserveLightOverflowStampBackgroundItems(): Int {
     return replacements
 }
 
-internal fun ResourcePatchContext.preserveLightOverflowStampBackgrounds() {
+internal fun preserveLightOverflowStampBackgrounds() {
     ensureColorsXml("res/values")
     document("res/values/colors.xml").use { document ->
         stockLightOverflowStampBackgrounds.values.forEach { (name, value) ->
@@ -136,7 +166,7 @@ internal fun ResourcePatchContext.preserveLightOverflowStampBackgrounds() {
         "res/values/styles.xml",
         "res/values-night/styles.xml",
     ).forEach { path ->
-        if (!get(path).exists()) return@forEach
+        if (!resourceFile(path).exists()) return@forEach
         document(path).use { document ->
             stampBackgroundReplacements +=
                 document.preserveLightOverflowStampBackgroundItems()
@@ -147,7 +177,7 @@ internal fun ResourcePatchContext.preserveLightOverflowStampBackgrounds() {
     }
 }
 
-internal fun ResourcePatchContext.preserveCreationButtonContrast() {
+internal fun preserveCreationButtonContrast() {
     ensureColorsXml("res/values")
     document("res/values/colors.xml").use { document ->
         document.upsertColor(
@@ -164,7 +194,7 @@ internal fun ResourcePatchContext.preserveCreationButtonContrast() {
         "res/values/styles.xml",
         "res/values-night/styles.xml",
     ).forEach { path ->
-        if (!get(path).exists()) return@forEach
+        if (!resourceFile(path).exists()) return@forEach
         document(path).use { document ->
             replacements += document.preserveCreationButtonContrastItems()
         }
@@ -174,16 +204,46 @@ internal fun ResourcePatchContext.preserveCreationButtonContrast() {
     }
 }
 
-internal fun ResourcePatchContext.preserveLightClipsComposerContrast() {
+internal fun preserveLightStoryBackground() {
+    // Light surfaces share this color with stories, whose controls stay white.
+    writeColors("res/values", mapOf(STORY_LOADING_BACKGROUND to STOCK_STORY_LOADING_BACKGROUND))
+    listOf("res/values-night", "res/values-v31", "res/values-night-v31").forEach { path ->
+        writeColors(path, mapOf(STORY_LOADING_BACKGROUND to "@color/igds_prism_gray_09"))
+    }
+    document("res/values/public.xml").use { document ->
+        document.ensurePublicResource("color", STORY_LOADING_BACKGROUND)
+    }
+
+    var replacements = 0
+    listOf("res/values/styles.xml", "res/values-night/styles.xml").forEach { path ->
+        if (!resourceFile(path).exists()) return@forEach
+        document(path).use { document ->
+            val items = document.getElementsByTagName("item")
+            for (index in 0 until items.length) {
+                val item = items.item(index) as? Element ?: continue
+                if (
+                    item.getAttribute("name") == "igds_color_stories_loading_background" &&
+                    item.textContent == "@color/igds_prism_gray_09"
+                ) {
+                    item.textContent = "@color/$STORY_LOADING_BACKGROUND"
+                    replacements++
+                }
+            }
+        }
+    }
+    check(replacements > 0) { "Unable to preserve the light story background" }
+}
+
+internal fun preserveLightClipsComposerContrast() {
     val sourcePath = "res/drawable/clips_composer_background.xml"
-    val source = get(sourcePath)
+    val source = resourceFile(sourcePath)
     check(source.isFile) {
         "Unable to find the clips composer background"
     }
 
     val targetPath = "res/drawable/$STOCK_CLIPS_COMPOSER_BACKGROUND.xml"
     source.copyTo(
-        get("res/drawable").resolve("$STOCK_CLIPS_COMPOSER_BACKGROUND.xml"),
+        resourceFile("res/drawable").resolve("$STOCK_CLIPS_COMPOSER_BACKGROUND.xml"),
         overwrite = true,
     )
     document(targetPath).use { document ->
@@ -193,7 +253,9 @@ internal fun ResourcePatchContext.preserveLightClipsComposerContrast() {
         }
         val solid = solids.item(0) as? Element
             ?: error("Unable to read the clips composer background fill")
-        check(solid.getAttribute("android:color") == "?attr/igds_color_secondary_background") {
+        check(solid.getAttribute("android:color") in setOf(
+            "?attr/igds_color_secondary_background", "?attr/igds_color_background_secondary",
+        )) {
             "Unexpected clips composer background fill"
         }
         // Material You remaps the source token, so keep Instagram's stock light fill.
@@ -204,19 +266,19 @@ internal fun ResourcePatchContext.preserveLightClipsComposerContrast() {
     }
 }
 
-internal fun ResourcePatchContext.forceWhiteOnMediaChrome() {
+internal fun remapSurfaceAndMediaColors() {
     listOf(
         "res/values/styles.xml",
         "res/values-night/styles.xml",
     ).forEach { path ->
-        if (!get(path).exists()) return@forEach
+        if (!resourceFile(path).exists()) return@forEach
         document(path).use { document ->
-            document.forceWhiteOnMediaChromeItems()
+            document.remapSurfaceAndMediaColors()
         }
     }
 }
 
-internal fun ResourcePatchContext.captureApi31Base(): Api31BaseSnapshot {
+internal fun captureApi31Base(): Api31BaseSnapshot {
     val values = readColors("res/values/colors.xml")
     val nightValues = readColors("res/values-night/colors.xml")
     val api31Values = readColors("res/values-v31/colors.xml")
@@ -233,7 +295,7 @@ internal fun ResourcePatchContext.captureApi31Base(): Api31BaseSnapshot {
     )
 }
 
-internal fun ResourcePatchContext.applyLegacyTheme(amoled: Boolean) {
+internal fun applyLegacyTheme(amoled: Boolean) {
     if (amoled) {
         applyLegacyAmoledTheme()
     } else {
@@ -241,7 +303,7 @@ internal fun ResourcePatchContext.applyLegacyTheme(amoled: Boolean) {
     }
 }
 
-internal fun ResourcePatchContext.restoreApi31Base(
+internal fun restoreApi31Base(
     snapshot: Api31BaseSnapshot,
 ) {
     writeColors(
@@ -255,7 +317,8 @@ internal fun ResourcePatchContext.restoreApi31Base(
 }
 
 internal fun materialYouOverlayValues(night: Boolean): OverlayValues {
-    val values = dynamicOverlayMappings(night) + materialYouCreationButtonMappings
+    val values = dynamicOverlayMappings(night) + materialYouCreationButtonMappings +
+        if (night) emptyMap() else mapOf(STORY_LOADING_BACKGROUND to STOCK_STORY_LOADING_BACKGROUND)
     val api34Values = values + materialYouSwitchApi34Mappings(night)
     val drawableMappings =
         if (night) emptyMap() else materialYouLightDrawableMappings
@@ -269,13 +332,13 @@ internal fun materialYouOverlayValues(night: Boolean): OverlayValues {
     )
 }
 
-internal fun ResourcePatchContext.writeMaterialYouOverlay(night: Boolean): File =
+internal fun writeMaterialYouOverlay(night: Boolean): File =
     buildThemeOverlayTable(
-        sourceManifest = get("AndroidManifest.xml"),
-        sourcePublic = get("res/values/public.xml"),
+        sourceManifest = resourceFile("AndroidManifest.xml"),
+        sourcePublic = resourceFile("res/values/public.xml"),
         packageName = packageMetadata.packageName,
         outputFile =
-            get(
+            resourceFile(
                 if (night) {
                     "assets/piko/material_you_dark.arsc"
                 } else {
@@ -286,14 +349,14 @@ internal fun ResourcePatchContext.writeMaterialYouOverlay(night: Boolean): File 
         values = supportedOverlayValues(materialYouOverlayValues(night)),
     )
 
-internal fun ResourcePatchContext.writeAmoledOverlay(
+internal fun writeAmoledOverlay(
     snapshot: Api31BaseSnapshot,
 ): File =
     buildThemeOverlayTable(
-        sourceManifest = get("AndroidManifest.xml"),
-        sourcePublic = get("res/values/public.xml"),
+        sourceManifest = resourceFile("AndroidManifest.xml"),
+        sourcePublic = resourceFile("res/values/public.xml"),
         packageName = packageMetadata.packageName,
-        outputFile = get("assets/piko/amoled.arsc", copy = false),
+        outputFile = resourceFile("assets/piko/amoled.arsc", copy = false),
         values = supportedOverlayValues(amoledOverlayValues(snapshot)),
     )
 
@@ -332,12 +395,12 @@ private fun materialYouSwitchApi34Mappings(night: Boolean): Map<String, String> 
         )
     }
 
-internal fun ResourcePatchContext.writeAmoledMaterialYouOverlay(): File =
+internal fun writeAmoledMaterialYouOverlay(): File =
     buildThemeOverlayTable(
-        sourceManifest = get("AndroidManifest.xml"),
-        sourcePublic = get("res/values/public.xml"),
+        sourceManifest = resourceFile("AndroidManifest.xml"),
+        sourcePublic = resourceFile("res/values/public.xml"),
         packageName = packageMetadata.packageName,
-        outputFile = get("assets/piko/amoled_material_you.arsc", copy = false),
+        outputFile = resourceFile("assets/piko/amoled_material_you.arsc", copy = false),
         values = supportedOverlayValues(amoledMaterialYouOverlayValues()),
     )
 
@@ -352,7 +415,7 @@ internal fun amoledOverlayValues(snapshot: Api31BaseSnapshot): OverlayValues =
         OverlayValues(day = values, night = values)
     }
 
-private fun ResourcePatchContext.applyLegacyAmoledTheme() {
+private fun applyLegacyAmoledTheme() {
     document("res/values-night/colors.xml").use { document ->
         val colors = document.getElementsByTagName("color")
         amoledNightOverrides
@@ -370,12 +433,8 @@ private fun ResourcePatchContext.applyLegacyAmoledTheme() {
     }
 }
 
-private fun ResourcePatchContext.applyLegacyMaterialYouTheme() {
-    val namedMappings = if (LEGACY_SURFACE_TINT in readColors("res/values/colors.xml")) {
-        materialYouNamedMappings
-    } else {
-        materialYouNamedMappings - LEGACY_SURFACE_TINT
-    }
+private fun applyLegacyMaterialYouTheme() {
+    val namedMappings = materialYouNamedMappings - missingOptionalStockColors()
     listOf(
         "res/values" to (materialYouLightFallbackAliases + materialYouNeutralConstantsHex),
         "res/values-night" to (materialYouDarkFallbackAliases + materialYouNeutralConstantsHex),
@@ -389,8 +448,8 @@ private fun ResourcePatchContext.applyLegacyMaterialYouTheme() {
     }
 }
 
-private fun ResourcePatchContext.readColors(path: String): Map<String, String> {
-    if (!get(path).exists()) return emptyMap()
+private fun readColors(path: String): Map<String, String> {
+    if (!resourceFile(path).exists()) return emptyMap()
 
     return document(path).use { document ->
         buildMap {
@@ -408,25 +467,27 @@ private fun resolveBaseColors(
 ): Map<String, String> =
     materialYouNamedMappings.keys.mapNotNull { name ->
         val value = buckets.firstNotNullOfOrNull { it[name] }
-        if (value == null && name == LEGACY_SURFACE_TINT) {
+        if (value == null && name in optionalStockColors) {
             null
         } else {
             name to checkNotNull(value) { "Unable to resolve base color: $name" }
         }
     }.toMap()
 
-private fun ResourcePatchContext.supportedOverlayValues(values: OverlayValues): OverlayValues {
-    if (LEGACY_SURFACE_TINT in readColors("res/values/colors.xml")) return values
+private fun missingOptionalStockColors(): Set<String> = optionalStockColors - readColors("res/values/colors.xml").keys
+
+private fun supportedOverlayValues(values: OverlayValues): OverlayValues {
+    val missing = missingOptionalStockColors()
 
     return values.copy(
-        day = values.day - LEGACY_SURFACE_TINT,
-        night = values.night - LEGACY_SURFACE_TINT,
-        dayApi34 = values.dayApi34?.minus(LEGACY_SURFACE_TINT),
-        nightApi34 = values.nightApi34?.minus(LEGACY_SURFACE_TINT),
+        day = values.day - missing,
+        night = values.night - missing,
+        dayApi34 = values.dayApi34?.minus(missing),
+        nightApi34 = values.nightApi34?.minus(missing),
     )
 }
 
-private fun ResourcePatchContext.writeColors(
+private fun writeColors(
     directoryPath: String,
     values: Map<String, String>,
 ) {
@@ -438,8 +499,8 @@ private fun ResourcePatchContext.writeColors(
     }
 }
 
-private fun ResourcePatchContext.ensureColorsXml(directoryPath: String) {
-    val directory = get(directoryPath)
+private fun ensureColorsXml(directoryPath: String) {
+    val directory = resourceFile(directoryPath)
     if (!directory.isDirectory) {
         Files.createDirectories(directory.toPath())
     }

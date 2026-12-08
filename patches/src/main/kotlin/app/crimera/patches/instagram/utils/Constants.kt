@@ -20,12 +20,12 @@ object Constants {
             appIconColor = 0xFC483C,
             targets =
                 listOf(
-                    // Stable
                     AppTarget(
-                        version = "447.0.0.55.81",
+                        version = "456.0.0.53.78",
+                        minSdk = 28,
                         versionCodes =
                             mapOf(
-                                ARM64_V8A to 385311895,
+                                ARM64_V8A to 386214534,
                             ),
                     ),
                 ),

@@ -25,7 +25,7 @@ import app.morphe.extension.shared.Logger;
 public class PikoInstantsDb extends SQLiteOpenHelper {
 
     private static final String DB_NAME = "piko_instants_vault.db";
-    private static final int DB_VERSION = 3;
+    private static final int DB_VERSION = 4;
     private static final String TABLE = "saved_instants";
 
     private static final String COL_ID = "media_id";
@@ -36,6 +36,8 @@ public class PikoInstantsDb extends SQLiteOpenHelper {
     private static final String COL_TS = "ts";
     private static final String COL_USERID = "userid";
     private static final String COL_EXPIRES_AT = "expires_at";
+    private static final String COL_TAKEN_AT = "taken_at_ms";
+    private static final String COL_SHORTCODE = "shortcode";
 
     private static volatile PikoInstantsDb sInstance;
 
@@ -61,7 +63,9 @@ public class PikoInstantsDb extends SQLiteOpenHelper {
                 COL_IS_VIDEO + " INTEGER DEFAULT 0, " +
                 COL_TS + " INTEGER, " +
                 COL_USERID + " TEXT, " +
-                COL_EXPIRES_AT + " INTEGER DEFAULT 0" +
+                COL_EXPIRES_AT + " INTEGER DEFAULT 0, " +
+                COL_TAKEN_AT + " INTEGER, " +
+                COL_SHORTCODE + " TEXT" +
             ")"
         );
     }
@@ -76,7 +80,7 @@ public class PikoInstantsDb extends SQLiteOpenHelper {
                 Logger.printException(() -> "PikoInstantsDb.onUpgrade v2 failed", t);
             }
         }
-        // v2 -> v3: remember when the CDN link dies so dead rows can be dropped on open.
+        // v2 -> v3: store the CDN expiry so the vault can remove expired rows when opened.
         if (oldVersion < 3) {
             try {
                 db.execSQL("ALTER TABLE " + TABLE + " ADD COLUMN " + COL_EXPIRES_AT
@@ -85,11 +89,15 @@ public class PikoInstantsDb extends SQLiteOpenHelper {
                 Logger.printException(() -> "PikoInstantsDb.onUpgrade v3 failed", t);
             }
         }
+        if (oldVersion < 4) {
+            db.execSQL("ALTER TABLE " + TABLE + " ADD COLUMN " + COL_TAKEN_AT + " INTEGER");
+            db.execSQL("ALTER TABLE " + TABLE + " ADD COLUMN " + COL_SHORTCODE + " TEXT");
+        }
     }
 
     /** Records an instant, ignoring duplicates (same media id). Best-effort — never throws. */
     public void insertOrIgnore(String mediaId, String username, String userId, String imageUrl,
-                               String videoUrl, boolean isVideo) {
+                               String videoUrl, boolean isVideo, Long takenAtMillis, String shortcode) {
         if (mediaId == null || mediaId.isEmpty()) return;
         try {
             String playbackUrl = isVideo && videoUrl != null && !videoUrl.isEmpty()
@@ -103,6 +111,8 @@ public class PikoInstantsDb extends SQLiteOpenHelper {
             cv.put(COL_IS_VIDEO, isVideo ? 1 : 0);
             cv.put(COL_TS, System.currentTimeMillis());
             cv.put(COL_EXPIRES_AT, MediaUrls.expiresAt(playbackUrl));
+            cv.put(COL_TAKEN_AT, takenAtMillis);
+            cv.put(COL_SHORTCODE, shortcode);
             getWritableDatabase().insertWithOnConflict(
                 TABLE, null, cv, SQLiteDatabase.CONFLICT_IGNORE);
         } catch (Throwable t) {
@@ -121,23 +131,42 @@ public class PikoInstantsDb extends SQLiteOpenHelper {
         }
     }
 
-    /**
-     * Newest first. Each row:
-     * {media_id, username, image_url, video_url, is_video, ts, userid, expires_at}.
-     */
-    public List<String[]> getAll() {
-        List<String[]> out = new ArrayList<>();
+    public static final class SavedInstant {
+        public final String mediaId;
+        public final String username;
+        public final String imageUrl;
+        public final String videoUrl;
+        public final String videoFlag;
+        public final String capturedAtMillis;
+        public final String userId;
+        public final String expiresAtMillis;
+        public final String takenAtMillis;
+        public final String shortcode;
+
+        private SavedInstant(Cursor cursor) {
+            mediaId = cursor.getString(0);
+            username = cursor.getString(1);
+            imageUrl = cursor.getString(2);
+            videoUrl = cursor.getString(3);
+            videoFlag = String.valueOf(cursor.getInt(4));
+            capturedAtMillis = String.valueOf(cursor.getLong(5));
+            userId = cursor.getString(6);
+            expiresAtMillis = String.valueOf(cursor.getLong(7));
+            takenAtMillis = cursor.getString(8);
+            shortcode = cursor.getString(9);
+        }
+    }
+
+    /** Newest capture first, independent of the original posting time. */
+    public List<SavedInstant> getAll() {
+        List<SavedInstant> out = new ArrayList<>();
         try (Cursor c = getReadableDatabase().query(
                 TABLE,
                 new String[]{COL_ID, COL_USERNAME, COL_IMAGE_URL, COL_VIDEO_URL, COL_IS_VIDEO, COL_TS,
-                        COL_USERID, COL_EXPIRES_AT},
+                        COL_USERID, COL_EXPIRES_AT, COL_TAKEN_AT, COL_SHORTCODE},
                 null, null, null, null, COL_TS + " DESC")) {
             while (c.moveToNext()) {
-                out.add(new String[]{
-                    c.getString(0), c.getString(1), c.getString(2),
-                    c.getString(3), String.valueOf(c.getInt(4)), String.valueOf(c.getLong(5)),
-                    c.getString(6), String.valueOf(c.getLong(7)),
-                });
+                out.add(new SavedInstant(c));
             }
         } catch (Throwable t) {
             Logger.printException(() -> "PikoInstantsDb.getAll failed", t);
@@ -145,7 +174,7 @@ public class PikoInstantsDb extends SQLiteOpenHelper {
         return out;
     }
 
-    /** Drops rows whose CDN link has already died. Returns how many went. */
+    /** Only rows with a known expiry can be purged without checking the CDN. */
     public int purgeExpired() {
         try {
             return getWritableDatabase().delete(

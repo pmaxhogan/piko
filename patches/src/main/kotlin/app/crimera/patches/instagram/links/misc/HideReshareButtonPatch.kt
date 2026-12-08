@@ -10,23 +10,19 @@ import app.crimera.patches.instagram.misc.settings.settingsPatch
 import app.crimera.patches.instagram.utils.Constants.COMPATIBILITY_INSTAGRAM
 import app.crimera.patches.instagram.utils.Constants.PREF_CALL_DESCRIPTOR
 import app.crimera.patches.instagram.utils.enableSettings
+import app.crimera.patches.instagram.utils.hideFeedUfiStates
 import app.morphe.patcher.Fingerprint
+import app.morphe.patcher.InstructionLocation.MatchAfterImmediately
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
-import app.morphe.patcher.extensions.InstructionExtensions.addInstructionsWithLabels
 import app.morphe.patcher.extensions.InstructionExtensions.getInstruction
 import app.morphe.patcher.literal
-import app.morphe.patcher.patch.PatchException
-import app.morphe.patcher.patch.bytecodePatch
+import app.morphe.patcher.methodCall
+import app.morphe.patcher.opcode
+import app.morphe.patcher.patch.patch
 import app.morphe.patcher.string
 import app.morphe.patcher.util.smali.ExternalLabel
-import app.morphe.util.findFreeRegister
-import app.morphe.util.getReference
-import app.morphe.util.matchSingle
-import app.morphe.util.registersUsed
 import com.android.tools.smali.dexlib2.Opcode
-import com.android.tools.smali.dexlib2.iface.reference.FieldReference
-import com.android.tools.smali.dexlib2.iface.reference.MethodReference
-import com.android.tools.smali.dexlib2.iface.reference.StringReference
+import com.android.tools.smali.dexlib2.builder.BuilderOffsetInstruction
 
 // Credits: brosssh
 // https://github.com/brosssh/morphe-patches/commit/6a781ef8e0951ad5aa898fa17d094cfbfa5dd9fb
@@ -51,22 +47,24 @@ internal object LiveTreeGetOptionalBooleanFingerprint : Fingerprint(
 
 @Suppress("unused")
 val hideReshareButtonPatch =
-    bytecodePatch(
+    patch(
         name = "Hide reshare button",
-        description = "Hides the reshare button from both posts and reels.",
+        description = "Hides the reshare button on posts and reels",
     ) {
         dependsOn(settingsPatch)
         compatibleWith(COMPATIBILITY_INSTAGRAM)
 
         execute {
 
-            val PREF_CALL = "$PREF_CALL_DESCRIPTOR->hideReshareButton()Z"
+            // Shared media capabilities also control repost actions in the long-press preview.
+            // Keep that behavior when both locations are selected.
+            val hideEverywhere = "$PREF_CALL_DESCRIPTOR->hideReshareOnAllSurfaces()Z"
 
             FeedResponseMediaParserFingerprint.method.apply {
-                addInstructionsWithLabels(
+                addInstructions(
                     0,
                     """
-                    $PREF_CALL
+                    $hideEverywhere
                     move-result v0
                     if-eqz v0, :piko
                     sget-object v0, Ljava/lang/Boolean;->FALSE:Ljava/lang/Boolean;
@@ -83,7 +81,7 @@ val hideReshareButtonPatch =
                 """
                 const v0, $hashedFieldInteger
                 if-ne p1, v0, :nopatch
-                $PREF_CALL
+                $hideEverywhere
                 move-result v0
                 if-eqz v0, :nopatch
                 sget-object v0, Ljava/lang/Boolean;->FALSE:Ljava/lang/Boolean;
@@ -95,66 +93,37 @@ val hideReshareButtonPatch =
 
             // The ALV2 feed state bypasses the Media/Pando getters above. Feed renderers
             // use this state field to hide the entire repost control, including its count.
-            val stateMatch =
-                Fingerprint(
-                    name = "toString",
-                    returnType = "Ljava/lang/String;",
-                    parameters = emptyList(),
-                    filters = listOf(string(", isRepostButtonEnabled=")),
-                ).matchSingle()
-            val stateInstructions = stateMatch.method.implementation!!.instructions
-            val labelIndex = stateMatch.instructionMatches.single().index
-            val appendIndex =
-                ((labelIndex + 1) until stateInstructions.size)
-                    .takeWhile { stateInstructions[it].getReference<StringReference>() == null }
-                    .singleOrNull {
-                        stateInstructions[it].getReference<MethodReference>()?.toString() ==
-                            "Ljava/lang/StringBuilder;->append(Z)Ljava/lang/StringBuilder;"
-                    } ?: throw PatchException("Could not resolve the feed repost state value")
-            val appendRegisters = stateInstructions[appendIndex].registersUsed
-            if (appendRegisters.size != 2) throw PatchException("Unexpected feed repost append registers")
-            val valueRegister = appendRegisters[1]
-            val fieldRead =
-                stateInstructions.take(appendIndex).lastOrNull {
-                    it.opcode.setsRegister() && it.registersUsed.firstOrNull() == valueRegister
-                }
-            val stateField = fieldRead?.getReference<FieldReference>()
-            if (fieldRead?.opcode != Opcode.IGET_BOOLEAN || stateField?.type != "Z" ||
-                stateField.definingClass != stateMatch.classDef.type
-            ) {
-                throw PatchException("Could not resolve the feed repost state field")
-            }
-            val stateClass = mutableClassDefBy(stateMatch.classDef.type)
-            val writes =
-                stateClass.methods.filter { it.name == "<init>" }.flatMap { constructor ->
-                    constructor.implementation?.instructions.orEmpty().mapIndexedNotNull { index, instruction ->
-                        if (instruction.opcode == Opcode.IPUT_BOOLEAN &&
-                            instruction.getReference<FieldReference>()?.toString() == stateField.toString()
-                        ) {
-                            constructor to index
-                        } else {
-                            null
-                        }
-                    }
-                }
-            val (constructor, writeIndex) =
-                writes.singleOrNull() ?: throw PatchException("Expected one feed repost state initialization, found ${writes.size}")
-            val write = constructor.getInstruction(writeIndex)
-            val writeRegisters = write.registersUsed
-            if (writeRegisters.size != 2) throw PatchException("Unexpected feed repost field registers")
-            val scratch = constructor.findFreeRegister(writeIndex, writeRegisters)
-            if (scratch > 255) throw PatchException("No encodable register for the feed repost setting")
-            constructor.addInstructionsWithLabels(
-                writeIndex,
-                """
-                $PREF_CALL
-                move-result v$scratch
-                if-eqz v$scratch, :original
-                const/4 v${writeRegisters[0]}, 0x0
-                """.trimIndent(),
-                ExternalLabel("original", write),
-            )
+            hideFeedUfiStates("$PREF_CALL_DESCRIPTOR->hideFeedReshareButton()Z", ", isRepostButtonEnabled=")
+            hideReelReshareButton()
 
             enableSettings("hideReshareButton")
         }
     }
+
+private fun hideReelReshareButton() {
+    val reelState = Fingerprint(
+        name = "invoke",
+        parameters = emptyList(),
+        returnType = "Ljava/lang/Object;",
+        filters = listOf(
+            literal(hashedFieldInteger),
+            methodCall(smali = "Ljava/lang/Boolean;->booleanValue()Z"),
+            opcode(Opcode.MOVE_RESULT, location = MatchAfterImmediately()),
+            opcode(Opcode.IF_EQZ, location = MatchAfterImmediately()),
+            string("itas-android"),
+        ),
+    ).match()
+    val gate = reelState.instructionMatches[3].index
+    val method = reelState.method
+    val hidden = method.getInstruction<BuilderOffsetInstruction>(gate).target.location.index
+    // All Reels layouts derive the repost button and count from this state, including the server fallback.
+    method.addInstructions(
+        gate + 1,
+        """
+        $PREF_CALL_DESCRIPTOR->hideReelReshareButton()Z
+        move-result t0
+        if-nez t0, :hidden
+        """.trimIndent(),
+        ExternalLabel("hidden", method.getInstruction(hidden)),
+    )
+}

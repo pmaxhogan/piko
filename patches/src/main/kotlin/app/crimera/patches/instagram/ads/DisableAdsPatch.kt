@@ -6,6 +6,7 @@
 
 package app.crimera.patches.instagram.ads
 
+import app.crimera.patches.instagram.links.interceptUriPatch
 import app.crimera.patches.instagram.misc.hookFlags.hookFlagsPatch
 import app.crimera.patches.instagram.misc.settings.settingsPatch
 import app.crimera.patches.instagram.utils.Constants
@@ -13,19 +14,17 @@ import app.crimera.patches.instagram.utils.Constants.COMPATIBILITY_INSTAGRAM
 import app.crimera.patches.instagram.utils.addFlags
 import app.crimera.patches.instagram.utils.enableSettings
 import app.morphe.patcher.Fingerprint
+import app.morphe.patcher.InstructionLocation.MatchFirst
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
-import app.morphe.patcher.extensions.InstructionExtensions.addInstructionsWithLabels
-import app.morphe.patcher.extensions.InstructionExtensions.instructions
-import app.morphe.patcher.patch.PatchException
-import app.morphe.patcher.patch.bytecodePatch
+import app.morphe.patcher.extensions.InstructionExtensions.getInstruction
+import app.morphe.patcher.methodCall
+import app.morphe.patcher.opcode
+import app.morphe.patcher.patch.patch
 import app.morphe.patcher.string
 import app.morphe.patcher.util.smali.ExternalLabel
-import app.morphe.util.getReference
-import app.morphe.util.registersUsed
-import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
-import com.android.tools.smali.dexlib2.iface.reference.MethodReference
-import com.android.tools.smali.dexlib2.iface.reference.TypeReference
+
+private const val MEDIA_CLASS = "Lcom/instagram/feed/media/Media;"
 
 internal object DisableAdsFingerprint : Fingerprint(
     strings = listOf("Is ad pod"),
@@ -34,7 +33,13 @@ internal object DisableAdsFingerprint : Fingerprint(
 internal object ContextualFeedFilterFingerprint : Fingerprint(
     returnType = "Z",
     parameters = listOf("Ljava/lang/Object;"),
-    filters = listOf(string("feed_contextual_self_profile")),
+    filters = listOf(
+        opcode(Opcode.CHECK_CAST, location = MatchFirst()),
+        methodCall(smali = "Ljava/lang/String;->equals(Ljava/lang/Object;)Z"),
+        methodCall(parameters = listOf(), returnType = MEDIA_CLASS),
+        string("ig4a-instagram-schema"),
+        string("itas-android"),
+    ),
 )
 
 internal object FeedAdInsertionFingerprint : Fingerprint(
@@ -42,12 +47,13 @@ internal object FeedAdInsertionFingerprint : Fingerprint(
     filters = listOf(
         string("instagram_ad_async_ad_controller_action_success"),
         string("timeline_request"),
+        methodCall(definingClass = MEDIA_CLASS, parameters = listOf(), returnType = "Z"),
     ),
 )
 
 @Suppress("unused")
 val disableAdsPatch =
-    bytecodePatch(
+    patch(
         name = "Disable ads",
         default = true,
     ) {
@@ -55,6 +61,7 @@ val disableAdsPatch =
         dependsOn(
             settingsPatch,
             hookFlagsPatch,
+            interceptUriPatch,
         )
         execute {
 
@@ -63,39 +70,21 @@ val disableAdsPatch =
                     0,
                     """
                     ${Constants.PREF_CALL_DESCRIPTOR}->disableAds()Z
-                    move-result v0
-                    return v0
+                    move-result t0
+                    if-eqz t0, :piko_original
+                    return t0
                     """.trimIndent(),
+                    ExternalLabel("piko_original", getInstruction(0)),
                 )
             }
 
-            val mediaType = "Lcom/instagram/feed/media/Media;"
-            val isAd = FeedAdInsertionFingerprint.matchAll(1..1).single().method.instructions
-                .filter { it.opcode == Opcode.INVOKE_VIRTUAL || it.opcode == Opcode.INVOKE_VIRTUAL_RANGE }
-                .mapNotNull { it.getReference<MethodReference>() }
-                .filter { it.definingClass == mediaType && it.parameterTypes.isEmpty() && it.returnType == "Z" }
-                .distinctBy { it.toString() }
-                .singleOrNull() ?: throw PatchException("Missing unique feed ad predicate")
+            val isAd = FeedAdInsertionFingerprint.instructionMatches.last().methodReference
 
             // Following can receive ads in the response itself, bypassing the injection hook above.
-            ContextualFeedFilterFingerprint.matchAll(1..1).single().method.apply {
-                val code = instructions
-                val cast = code.first()
-                val itemType = cast.getReference<TypeReference>()?.type
-                val parameterRegister = implementation!!.registerCount - 1
-                if (AccessFlags.STATIC.isSet(accessFlags) || implementation!!.registerCount < 3 ||
-                    cast.opcode != Opcode.CHECK_CAST || cast.registersUsed != listOf(parameterRegister) ||
-                    itemType == null
-                ) throw PatchException("Unexpected contextual feed item cast")
+            ContextualFeedFilterFingerprint.let {
+                val getMedia = it.instructionMatches[2].methodReference
 
-                val getMedia = code
-                    .filter { it.opcode == Opcode.INVOKE_VIRTUAL || it.opcode == Opcode.INVOKE_VIRTUAL_RANGE }
-                    .mapNotNull { it.getReference<MethodReference>() }
-                    .filter { it.definingClass == itemType && it.parameterTypes.isEmpty() && it.returnType == mediaType }
-                    .distinctBy { it.toString() }
-                    .singleOrNull() ?: throw PatchException("Missing unique contextual feed media getter")
-
-                addInstructionsWithLabels(
+                it.method.addInstructions(
                     1,
                     """
                     ${Constants.PREF_CALL_DESCRIPTOR}->disableAds()Z
@@ -111,7 +100,7 @@ val disableAdsPatch =
                     const/4 v0, 0x0
                     return v0
                     """.trimIndent(),
-                    ExternalLabel("piko_original", code[1]),
+                    ExternalLabel("piko_original", it.method.getInstruction(1)),
                 )
             }
 

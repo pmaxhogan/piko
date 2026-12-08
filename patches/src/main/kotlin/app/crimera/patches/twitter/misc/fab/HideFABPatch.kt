@@ -11,9 +11,9 @@ import app.crimera.patches.twitter.utils.Constants.COMPATIBILITY_X
 import app.crimera.patches.twitter.utils.Constants.PREF_DESCRIPTOR
 import app.crimera.patches.twitter.utils.enableSettings
 import app.morphe.patcher.Fingerprint
-import app.morphe.patcher.extensions.InstructionExtensions.addInstructionsWithLabels
+import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.extensions.InstructionExtensions.instructions
-import app.morphe.patcher.patch.bytecodePatch
+import app.morphe.patcher.patch.patch
 import app.morphe.patcher.string
 import app.morphe.patcher.util.smali.ExternalLabel
 import com.android.tools.smali.dexlib2.Opcode
@@ -27,11 +27,12 @@ private object HideFABFingerprint : Fingerprint(
 
 @Suppress("unused")
 val hideFABPatch =
-    bytecodePatch(
+    patch(
         name = "Hide FAB",
         description = "Adds an option to hide Floating action button",
     ) {
         compatibleWith(COMPATIBILITY_X)
+        category("Old patches")
         dependsOn(settingsPatch)
 
         execute {
@@ -39,7 +40,7 @@ val hideFABPatch =
             val instructions = method.instructions
             val constObj = instructions.last { it.opcode == Opcode.CONST_4 }
 
-            method.addInstructionsWithLabels(
+            method.addInstructions(
                 0,
                 """
                 invoke-static {}, $PREF_DESCRIPTOR;->hideFAB()Z

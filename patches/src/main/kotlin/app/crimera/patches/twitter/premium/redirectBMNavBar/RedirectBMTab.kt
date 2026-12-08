@@ -8,9 +8,9 @@ package app.crimera.patches.twitter.premium.redirectBMNavBar
 
 import app.crimera.patches.twitter.utils.Constants.PREF_DESCRIPTOR
 import app.morphe.patcher.Fingerprint
-import app.morphe.patcher.extensions.InstructionExtensions.addInstructionsWithLabels
+import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.extensions.InstructionExtensions.instructions
-import app.morphe.patcher.patch.bytecodePatch
+import app.morphe.patcher.patch.patch
 import app.morphe.patcher.util.smali.ExternalLabel
 import com.android.tools.smali.dexlib2.Opcode
 
@@ -21,7 +21,7 @@ private object TabLayoutFingerprint : Fingerprint(
 )
 
 val redirectBMTab =
-    bytecodePatch(
+    patch(
         description = "Patch required to redirect bookmark folders to bookmark",
     ) {
         execute {
@@ -32,7 +32,7 @@ val redirectBMTab =
 
             val M = "invoke-static {p1}, ${PREF_DESCRIPTOR};->redirect(Lcom/google/android/material/tabs/TabLayout\$g;)Z"
 
-            method.addInstructionsWithLabels(
+            method.addInstructions(
                 0,
                 """
                 $M

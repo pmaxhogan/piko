@@ -6,12 +6,15 @@
 
 package app.crimera.patches.instagram.misc.directMessage.markChatAsReadPatch
 
-import app.crimera.patches.instagram.utils.Constants
 import app.crimera.patches.instagram.utils.Constants.PATCHES_DESCRIPTOR
 import app.crimera.patches.instagram.utils.Constants.USER_SESSION_CLASS
 import app.morphe.patcher.Fingerprint
-import app.morphe.patcher.literal
-import com.android.tools.smali.dexlib2.AccessFlags
+import app.morphe.patcher.InstructionLocation.MatchAfterImmediately
+import app.morphe.patcher.fieldAccess
+import app.morphe.patcher.methodCall
+import app.morphe.patcher.opcode
+import app.morphe.patcher.string
+import com.android.tools.smali.dexlib2.Opcode
 
 const val EXTENSION_CLASS_NAME = "${PATCHES_DESCRIPTOR}/dm/MarkChatAsRead;"
 
@@ -35,6 +38,11 @@ internal object GetMessageCursorFieldNameExtensionFingerprint : Fingerprint(
     definingClass = EXTENSION_CLASS_NAME,
 )
 
+internal object GetThreadInfoFieldNameExtensionFingerprint : Fingerprint(
+    name = "getThreadInfoFieldName",
+    definingClass = EXTENSION_CLASS_NAME,
+)
+
 internal object GetButtonEnumClassNameExtensionFingerprint : Fingerprint(
     name = "getButtonEnumClassName",
     definingClass = EXTENSION_CLASS_NAME,
@@ -42,36 +50,42 @@ internal object GetButtonEnumClassNameExtensionFingerprint : Fingerprint(
 
 // --------------------------------------
 internal object DmInfoJsonParserFingerprint : Fingerprint(
-    strings = listOf("visual_messages_newest_cursor"),
-    custom = { methodDef, _ ->
-        methodDef.returnType != "V"
-    },
+    name = "unsafeParseFromJson",
+    returnType = "Ljava/lang/Object;",
+    parameters = listOf("L"),
+    filters = listOf(
+        string("visual_messages_newest_cursor"),
+        methodCall(smali = "Ljava/lang/String;->equals(Ljava/lang/Object;)Z", location = MatchAfterImmediately()),
+        methodCall(parameters = emptyList(), returnType = "Ljava/lang/String;"),
+        opcode(Opcode.MOVE_RESULT_OBJECT, location = MatchAfterImmediately()),
+        opcode(Opcode.IF_EQZ, location = MatchAfterImmediately()),
+        fieldAccess(type = "Ljava/lang/String;", opcode = Opcode.IPUT_OBJECT, location = MatchAfterImmediately()),
+    ),
 )
 
 internal object ThreadLongPressButtonsEnumInitFingerprint : Fingerprint(
-    strings = listOf("MARK_AS_READ", "LEAVE", "NFB_SETTINGS"),
+    name = "<clinit>",
+    strings = listOf("LEAVE", "NFB_SETTINGS"),
+    filters = listOf(
+        string("MARK_AS_READ"),
+        fieldAccess(definingClass = "this", opcode = Opcode.SPUT_OBJECT),
+    ),
 )
 
 internal object ThreadLongPressMuteButtonBuilderFingerprint : Fingerprint(
+    isStatic = true,
     returnType = "V",
-    custom = { methodDef, _ ->
-        methodDef.parameters.size == 3 &&
-            methodDef.parameters.first().type == USER_SESSION_CLASS &&
-            methodDef.parameters.last().type == "Ljava/util/List;"
-    },
+    parameters = listOf(USER_SESSION_CLASS, "L", "Ljava/util/List;"),
     filters =
         listOf(
-            literal(0),
-            literal(25),
+            methodCall(parameters = emptyList(), returnType = "Lcom/instagram/model/direct/DirectThreadKey;"),
+            methodCall(name = "isMuted", parameters = emptyList(), returnType = "Z"),
+            methodCall(smali = "Ljava/util/List;->add(Ljava/lang/Object;)Z"),
         ),
 )
 
-internal object ThreadLongPressButtonStringListFingerprint : Fingerprint(
-    strings = listOf("[DEBUG] Thread info"),
-    returnType = "[Ljava/lang/String;",
-)
-
 internal object ThreadLongPressButtonActionFingerprint : Fingerprint(
-    classFingerprint = ThreadLongPressButtonStringListFingerprint,
-    strings = listOf("direct_inbox_action", "thread_unflag"),
+    isStatic = false,
+    returnType = "V",
+    filters = listOf(string("inbox_thread_long_press"), string("thread_mark_unread"), string("thread_unflag")),
 )

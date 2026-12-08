@@ -11,10 +11,10 @@ import app.crimera.patches.twitter.utils.Constants.COMPATIBILITY_X
 import app.crimera.patches.twitter.utils.Constants.CUSTOMISE_DESCRIPTOR
 import app.crimera.patches.twitter.utils.enableSettings
 import app.morphe.patcher.Fingerprint
-import app.morphe.patcher.extensions.InstructionExtensions.addInstructionsWithLabels
+import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.extensions.InstructionExtensions.getInstruction
 import app.morphe.patcher.extensions.InstructionExtensions.instructions
-import app.morphe.patcher.patch.bytecodePatch
+import app.morphe.patcher.patch.patch
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
 
@@ -26,10 +26,11 @@ private object customiseNavBarFingerprint : Fingerprint(
 
 @Suppress("unused")
 val customiseSideBarPatch =
-    bytecodePatch(
+    patch(
         name = "Customize side bar items",
     ) {
         compatibleWith(COMPATIBILITY_X)
+        category("Old patches")
         dependsOn(settingsPatch)
 
         execute {
@@ -51,7 +52,7 @@ val customiseSideBarPatch =
                 move-result-object v$r0
                 """.trimIndent()
 
-            method.addInstructionsWithLabels(return_obj, METHOD)
+            method.addInstructions(return_obj, METHOD)
             enableSettings("sideBarCustomisation")
         }
     }

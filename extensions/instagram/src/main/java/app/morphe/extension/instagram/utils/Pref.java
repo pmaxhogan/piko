@@ -9,22 +9,36 @@ package app.morphe.extension.instagram.utils;
 
 import java.util.Set;
 import java.util.HashSet;
+import android.app.Activity;
 import android.content.Context;
+import android.content.res.Resources;
+import android.view.View;
 import app.morphe.extension.shared.Utils;
-import app.morphe.extension.crimera.settings.BooleanSetting;
-import app.morphe.extension.crimera.settings.StringSetting;
+import app.morphe.extension.shared.Logger;
+import app.morphe.extension.instagram.settings.BooleanSetting;
+import app.morphe.extension.instagram.settings.StringSetting;
 
 import app.morphe.extension.instagram.settings.Settings;
+import app.morphe.extension.instagram.settings.SettingsBackup;
+import static app.morphe.extension.instagram.settings.RestartPolicy.NOT_REQUIRED;
 import app.morphe.extension.instagram.settings.SettingsStatus;
 import app.morphe.extension.instagram.constants.Constants;
 import app.morphe.extension.instagram.patches.focusLock.FocusLock;
+import app.morphe.extension.instagram.patches.download.ReelDownload;
 
 import app.morphe.extension.crimera.sharedPreference.SharedPref;
 import app.morphe.extension.shared.MarkChatAsReadScope;
 
 @SuppressWarnings("unused")
 public class Pref {
-    private static final int MAX_IMAGE_SIZE = 4096;
+    // Instagram picks the variant closest to the target plus 5%, so a target this large always
+    // selects the widest; half of MAX_VALUE keeps that 5% from overflowing.
+    private static final int WIDEST_VARIANT_TARGET = Integer.MAX_VALUE / 2;
+    // Instagram's full-screen views cap the width they request an image variant for at this.
+    private static final int FULL_SCREEN_WIDTH_CAP = 1080;
+    // Instagram sizes image variants by the User-Agent's shorter screen side. At 2560 posts get
+    // their originals and grid tiles 750 px variants; from 2880 grid tiles get 1080 px.
+    private static final int USER_AGENT_SCREEN_SIZE = 2560;
 
     private static String removeLineBreaks(String value) {
         return value.replace("\r", "").replace("\n", "");
@@ -33,7 +47,13 @@ public class Pref {
     public static boolean clearAllPreferences() {
         // Resetting settings would silently drop an active Focus Lock.
         if (FocusLock.isActive()) return false;
-        return SharedPref.clearAll();
+        try {
+            SettingsBackup.reset(Utils.getContext());
+            return true;
+        } catch (Exception e) {
+            Logger.printException(() -> "Could not reset Piko settings", e);
+            return false;
+        }
     }
     
     public static boolean pikoDebug() {
@@ -45,10 +65,6 @@ public class Pref {
     }
     public static boolean setFirstTimePiko(boolean bool) {
         return SharedPref.setBooleanPref(Settings.FIRST_TIME_PIKO.key,bool);
-    }
-
-    public static boolean unlockPlusBenefits() {
-        return SharedPref.getBooleanPref(Settings.UNLOCK_PLUS_BENEFITS);
     }
 
     public static boolean disableAds() {
@@ -88,11 +104,17 @@ public class Pref {
     }
 
     public static boolean viewStoriesAnonymously() {
-        return (SharedPref.getBooleanPref(Settings.VIEW_STORIES_ANONYMOUSLY) && SettingsStatus.viewStoriesAnonymously) || Pref.getTurnOnAllGhostModes();
+        return SettingsStatus.viewStoriesAnonymously
+                && (SharedPref.getBooleanPref(Settings.VIEW_STORIES_ANONYMOUSLY) || getTurnOnAllGhostModes());
     }
 
     public static boolean viewLiveAnonymously() {
-        return (SharedPref.getBooleanPref(Settings.VIEW_LIVE_ANONYMOUSLY) && SettingsStatus.viewLiveAnonymously) || Pref.getTurnOnAllGhostModes();
+        return SettingsStatus.viewLiveAnonymously
+                && (SharedPref.getBooleanPref(Settings.VIEW_LIVE_ANONYMOUSLY) || getTurnOnAllGhostModes());
+    }
+
+    public static boolean pauseReelsWatchHistory() {
+        return SharedPref.getBooleanPref(Settings.PAUSE_REELS_WATCH_HISTORY) || getTurnOnAllGhostModes();
     }
 
     public static boolean disableScreenshotDetection() {
@@ -107,34 +129,41 @@ public class Pref {
         return SharedPref.getBooleanPref(Settings.ENABLE_MARK_CHAT_AS_READ) && SettingsStatus.markChatAsRead;
     }
 
+    public static boolean markAsReadAfterReply() {
+        return SharedPref.getBooleanPref(Settings.MARK_AS_READ_AFTER_REPLY) && SettingsStatus.markAsReadAfterReply;
+    }
+
     // Return false = call the message seen api.
     // Return true = blocks the message seen api.
     public static boolean viewDmAnonymously() {
         return shouldBlockDmSeen(
                 SharedPref.getBooleanPref(Settings.VIEW_DM_ANONYMOUSLY),
                 Pref.getTurnOnAllGhostModes(),
-                enableMarkChatAsReadOption()
+                enableMarkChatAsReadOption() || markAsReadAfterReply()
         );
     }
 
     static boolean shouldBlockDmSeen(
             boolean viewDmAnonymously,
             boolean allGhostModes,
-            boolean manualReadOptionEnabled
+            boolean explicitReadEnabled
     ) {
-        if (manualReadOptionEnabled && MarkChatAsReadScope.isActive()) {
+        if (explicitReadEnabled && MarkChatAsReadScope.isActive()) {
             return false;
         }
         return viewDmAnonymously || allGhostModes;
+    }
+
+    public static boolean resumeReelsAfterScrolling() {
+        return SharedPref.getBooleanPref(Settings.RESUME_REELS_AFTER_SCROLLING);
     }
 
     public static boolean disableVideoAutoplay() {
         return SharedPref.getBooleanPref(Settings.DISABLE_VIDEO_AUTOPLAY);
     }
 
-    public
-    static boolean disableStories() {
-        return SharedPref.getBooleanPref(Settings.DISABLE_STORIES);
+    public static boolean disableStories() {
+        return lockable(Settings.DISABLE_STORIES);
     }
 
     public static boolean disableHighlights() {
@@ -142,7 +171,11 @@ public class Pref {
     }
 
     public static boolean disableExplore() {
-        return SharedPref.getBooleanPref(Settings.DISABLE_EXPLORE);
+        return SettingsStatus.disableExplore && lockable(Settings.DISABLE_EXPLORE);
+    }
+
+    public static boolean disableExplorePath(String path) {
+        return "discover/topical_explore/".equals(path) && disableExplore();
     }
 
     public static boolean disableComments() {
@@ -157,8 +190,16 @@ public class Pref {
         return SharedPref.getBooleanPref(Settings.LIMIT_FOLLOWING_FEED);
     }
 
+    public static boolean hideFeedPosts() {
+        return SharedPref.getBooleanPref(Settings.HIDE_FEED_POSTS) && SettingsStatus.hideFeedPosts;
+    }
+
     public static boolean hideStoriesTray() {
         return lockable(Settings.HIDE_STORIES_TRAY) && SettingsStatus.hideStoriesTray;
+    }
+
+    public static boolean hideHiddenRequests() {
+        return lockable(Settings.HIDE_HIDDEN_REQUESTS) && SettingsStatus.hideHiddenRequests;
     }
 
     public static boolean hideNotesTray() {
@@ -189,7 +230,7 @@ public class Pref {
     }
 
     public static BooleanSetting focusLockSelection(String key) {
-        return new BooleanSetting(FocusLock.SELECTION_PREFIX + key, false);
+        return new BooleanSetting(FocusLock.SELECTION_PREFIX + key, false, NOT_REQUIRED);
     }
 
     public static String focusLockDurationMinutes() {
@@ -202,11 +243,11 @@ public class Pref {
 
     /** Keys of the first released Focus Lock, read so a lock it wrote still counts. */
     public static boolean legacyFocusLockBlockReels() {
-        return SharedPref.getBooleanPref(new BooleanSetting("focus_lock_block_reels", false));
+        return SharedPref.getBooleanPref(new BooleanSetting("focus_lock_block_reels", false, NOT_REQUIRED));
     }
 
     public static boolean legacyFocusLockBlockExplore() {
-        return SharedPref.getBooleanPref(new BooleanSetting("focus_lock_block_explore", false));
+        return SharedPref.getBooleanPref(new BooleanSetting("focus_lock_block_explore", false, NOT_REQUIRED));
     }
 
     public static String focusLockFormat() {
@@ -233,24 +274,91 @@ public class Pref {
         return SharedPref.setStringPref(Settings.FOCUS_LOCK_UNLOCK_REQUESTED_AT.key, value);
     }
 
+    public static boolean ephemeralMediaCaption() {
+        return SharedPref.getBooleanPref(Settings.EPHEMERAL_MEDIA_CAPTION);
+    }
+
+    public static boolean disableDisappearingMessagesGesture() {
+        return SharedPref.getBooleanPref(Settings.DISABLE_DISAPPEARING_MESSAGES_GESTURE) && SettingsStatus.disableDisappearingMessagesGesture;
+    }
+
+    public static boolean sendKeyboardGifs() {
+        return SharedPref.getBooleanPref(Settings.SEND_KEYBOARD_GIFS) && SettingsStatus.sendKeyboardGifs;
+    }
+
     public static boolean makeEphemeralMediaPermanent() {
         return SharedPref.getBooleanPref(Settings.UNLIMITED_REPLAYS) && SettingsStatus.unlimitedReplaysOnEphemeralMedia;
     }
 
-    public static boolean hideShareButton() {
-        return SharedPref.getBooleanPref(Settings.HIDE_SHARE_BUTTON) && SettingsStatus.hideShareButton;
+    public static boolean hideFeedLikes() {
+        return SettingsStatus.hideLikes && Settings.HIDE_LIKE_BUTTON_SURFACES.selectedLocations().contains("posts");
+    }
+
+    public static boolean hideReelLikes() {
+        return SettingsStatus.hideLikes && Settings.HIDE_LIKE_BUTTON_SURFACES.selectedLocations().contains("reels");
+    }
+
+    private static boolean hideStoryLikes() {
+        return SettingsStatus.hideLikes && Settings.HIDE_LIKE_BUTTON_SURFACES.selectedLocations().contains("stories");
+    }
+
+    public static boolean showStoryLikeButton(boolean visible) {
+        return visible && !hideStoryLikes();
+    }
+
+    public static void hideStoryLikeContainer(View container) {
+        if (hideStoryLikes()) container.setVisibility(View.GONE);
+    }
+
+    public static void hideFeedLikeView(View view) {
+        if (hideFeedLikes()) view.setVisibility(View.GONE);
+    }
+
+    public static boolean hideFeedShareButton() {
+        return SettingsStatus.hideShareButton && Settings.HIDE_SHARE_BUTTON_SURFACES.selectedLocations().contains("posts");
+    }
+
+    public static boolean hideReelShareButton() {
+        return SettingsStatus.hideShareButton && Settings.HIDE_SHARE_BUTTON_SURFACES.selectedLocations().contains("reels");
+    }
+
+    public static boolean hideStoryShareButton() {
+        return SettingsStatus.hideShareButton && Settings.HIDE_SHARE_BUTTON_SURFACES.selectedLocations().contains("stories");
     }
 
     public static boolean hideSaveButtons() {
-        return SharedPref.getBooleanPref(Settings.HIDE_SAVE_BUTTONS) && SettingsStatus.hideSaveButtons;
+        return SettingsStatus.hideSaveButtons && Settings.HIDE_SAVE_BUTTON_SURFACES.selectedLocations().contains("posts");
+    }
+
+    public static boolean hideSaveButtonReels() {
+        return SettingsStatus.hideSaveButtons && Settings.HIDE_SAVE_BUTTON_SURFACES.selectedLocations().contains("reels");
     }
 
     public static boolean showSaveButton(boolean original) {
         return original && !hideSaveButtons();
     }
 
-    public static boolean hideReshareButton() {
-        return SharedPref.getBooleanPref(Settings.HIDE_RESHARE_BUTTON) && SettingsStatus.hideReshareButton;
+    // Reels need the native save state to build the download component even when save is hidden.
+    public static boolean showReelSaveButton(boolean original) {
+        return original && (!hideSaveButtonReels() || ReelDownload.isEnabled());
+    }
+
+    public static boolean showReelSaveIcon(boolean original) {
+        return original && !hideSaveButtonReels();
+    }
+
+    public static boolean hideFeedReshareButton() {
+        return SettingsStatus.hideReshareButton && Settings.HIDE_RESHARE_BUTTON_SURFACES.selectedLocations().contains("posts");
+    }
+
+    public static boolean hideReelReshareButton() {
+        return SettingsStatus.hideReshareButton && Settings.HIDE_RESHARE_BUTTON_SURFACES.selectedLocations().contains("reels");
+    }
+
+    public static boolean hideReshareOnAllSurfaces() {
+        if (!SettingsStatus.hideReshareButton) return false;
+        Set<String> locations = Settings.HIDE_RESHARE_BUTTON_SURFACES.selectedLocations();
+        return locations.contains("posts") && locations.contains("reels");
     }
 
     public static boolean hideGroupCreationOnSharesheet() {
@@ -268,19 +376,8 @@ public class Pref {
     public static boolean directlyOpenMetaConfig() {
         return SharedPref.getBooleanPref(Settings.DIRECTLY_OPEN_METACONFIG);
     }
-    public static boolean enableEmployeeOptions() {
-        return SharedPref.getBooleanPref(Settings.ENABLE_EMP_OPTIONS);
-    }
-    public static boolean allowUserNetworkCertificate() {
-        return SharedPref.getBooleanPref(Settings.ALLOW_USER_NETWORK_CERTIFICATE);
-    }
-
-    public static boolean disableAnalytics() {
-        return SharedPref.getBooleanPref(Settings.DISABLE_ANALYTICS);
-    }
-
     public static boolean disableDiscoverPeople() {
-        return SharedPref.getBooleanPref(Settings.DISABLE_DISCOVER_PEOPLE);
+        return SharedPref.getBooleanPref(Settings.hideSuggestedAccounts());
     }
 
     public static boolean followBackIndicator() {
@@ -298,8 +395,16 @@ public class Pref {
         return SharedPref.getBooleanPref(Settings.DISABLE_STORY_FLIPPING);
     }
 
+    public static boolean disableStorySwipeUpReply() {
+        return SharedPref.getBooleanPref(Settings.DISABLE_STORY_SWIPE_UP_REPLY);
+    }
+
     public static boolean loopStory() {
         return SharedPref.getBooleanPref(Settings.LOOP_STORY);
+    }
+
+    public static int storyFollowButtonState(int original) {
+        return SharedPref.getBooleanPref(Settings.HIDE_STORY_FOLLOW_BUTTON) ? 0 : original;
     }
 
     public static boolean viewStoryMentions() {
@@ -310,12 +415,18 @@ public class Pref {
         return SharedPref.getStringPref(Settings.CUSTOMISE_STORY_TIMESTAMP);
     }
 
-    public static int improveImageViewing(int defaultSize) {
-        return SharedPref.getBooleanPref(Settings.IMPROVE_IMAGE_VIEWING) ? MAX_IMAGE_SIZE : defaultSize;
+    // Takes the width Instagram picks an image variant for. Requests at least as wide as a
+    // full-screen view get the widest variant; narrower ones, such as grid tiles, stay unchanged.
+    public static int imageVariantTargetWidth(int original) {
+        if (!SharedPref.getBooleanPref(Settings.IMPROVE_IMAGE_VIEWING)) return original;
+        Activity activity = Utils.getActivity();
+        Resources resources = activity != null ? activity.getResources() : Resources.getSystem();
+        int fullScreenWidth = Math.min(resources.getDisplayMetrics().widthPixels, FULL_SCREEN_WIDTH_CAP);
+        return original >= fullScreenWidth ? WIDEST_VARIANT_TARGET : original;
     }
 
-    public static Integer improveImageViewing(Integer defaultSize) {
-        return SharedPref.getBooleanPref(Settings.IMPROVE_IMAGE_VIEWING) ? MAX_IMAGE_SIZE : defaultSize;
+    public static Integer userAgentScreenSize(Integer original) {
+        return SharedPref.getBooleanPref(Settings.IMPROVE_IMAGE_VIEWING) ? USER_AGENT_SCREEN_SIZE : original;
     }
 
     public static boolean enableDownload() {
@@ -332,6 +443,14 @@ public class Pref {
 
     public static boolean embedDownloadMetadata() {
         return SharedPref.getBooleanPref(Settings.EMBED_DOWNLOAD_METADATA);
+    }
+
+    public static boolean preferDashFormat() {
+        return SharedPref.getBooleanPref(Settings.PREFER_DASH_FORMAT);
+    }
+
+    public static boolean dashAudioAacLc() {
+        return SharedPref.getBooleanPref(Settings.DASH_AUDIO_AAC_LC);
     }
 
     public static String downloadFileNameTemplate() {
@@ -399,10 +518,17 @@ public class Pref {
     }
 
     public static float customiseStoryRingSize() {
+        float size = parseStoryRingSize(SharedPref.getStringPref(Settings.CUSTOMISE_STORY_RING_SIZE));
+        return size >= 1 ? size : Float.parseFloat(Settings.CUSTOMISE_STORY_RING_SIZE.defaultValue);
+    }
+
+    public static float parseStoryRingSize(String value) {
+        if (value == null) return 0;
         try {
-            return Float.parseFloat(SharedPref.getStringPref(Settings.CUSTOMISE_STORY_RING_SIZE));
-        } catch (Exception ex) {
-            return 100.0f;
+            float size = Float.parseFloat(value);
+            return Float.isFinite(size) && size >= 1 ? size : 0;
+        } catch (NumberFormatException ex) {
+            return 0;
         }
     }
 
@@ -468,6 +594,33 @@ public class Pref {
         return SharedPref.getSetPref(Settings.ACTION_BAR_CHAT);
     }
 
+    public static synchronized Set<String> chatActionsWithCallDefaults() {
+        Set<String> actions = chatActionBarButtons();
+        Context context = Utils.getContext();
+        var preferences = context == null ? null
+                : context.getSharedPreferences(Constants.SHARED_PREF_NAME, Context.MODE_PRIVATE);
+        String initializedKey = "action_bar_chat_call_icons_initialized";
+        if (preferences != null && preferences.getBoolean(initializedKey, false)) return actions;
+
+        // Without this marker, an empty call selection could mean either first use or both icons hidden.
+        actions = new HashSet<>(actions);
+        actions.add(Constants.AB_AUDIO_CALL_ICON);
+        actions.add(Constants.AB_VIDEO_CALL_ICON);
+        if (preferences != null) {
+            preferences.edit().putStringSet(Settings.ACTION_BAR_CHAT.key, actions)
+                    .putBoolean(initializedKey, true).apply();
+        }
+        return actions;
+    }
+
+    public static boolean showChatAudioCallButton(boolean available) {
+        return available && chatActionsWithCallDefaults().contains(Constants.AB_AUDIO_CALL_ICON);
+    }
+
+    public static boolean showChatVideoCallButton(boolean available) {
+        return available && chatActionsWithCallDefaults().contains(Constants.AB_VIDEO_CALL_ICON);
+    }
+
     public static Set<String> inboxActionBarButtons() {
         return SharedPref.getSetPref(Settings.ACTION_BAR_INBOX);
     }
@@ -480,12 +633,17 @@ public class Pref {
         return SharedPref.getSetPref(Settings.FILTER_STORY_BY_USER_TYPE);
     }
 
-    public static Integer filterStoryByMinStoryItems() {
-        return Integer.valueOf(SharedPref.getStringPref(Settings.FILTER_STORY_MIN_STORY_ITEMS));
+    public static int parseStoryItemCount(String value, int fallback) {
+        try {
+            int count = Integer.parseInt(value);
+            return count > 0 ? count : fallback;
+        } catch (NumberFormatException ignored) {
+            return fallback;
+        }
     }
 
-    public static Integer filterStoryByMaxStoryItems() {
-        return Integer.valueOf(SharedPref.getStringPref(Settings.FILTER_STORY_MAX_STORY_ITEMS));
+    public static int storyItemCount(StringSetting setting) {
+        return parseStoryItemCount(SharedPref.getStringPref(setting), Integer.parseInt(setting.defaultValue));
     }
 
     public static boolean inboxLock() {
@@ -495,4 +653,13 @@ public class Pref {
     public static boolean inboxLockNotifications() {
         return SharedPref.getBooleanPref(Settings.INBOX_LOCK_NOTIFICATIONS);
     }
+
+    public static boolean hiddenChats() {
+        return SharedPref.getBooleanPref(Settings.HIDDEN_CHATS);
+    }
+
+    public static boolean hiddenChatsMute() {
+        return SharedPref.getBooleanPref(Settings.HIDDEN_CHATS_MUTE);
+    }
+
 }

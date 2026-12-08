@@ -11,56 +11,100 @@ import app.crimera.patches.instagram.utils.Constants.COMPATIBILITY_INSTAGRAM
 import app.crimera.patches.instagram.utils.Constants.PREF_CALL_DESCRIPTOR
 import app.crimera.patches.instagram.utils.enableSettings
 import app.crimera.patches.instagram.utils.hideFeedUfiStates
+import app.crimera.patches.instagram.utils.storyComponentType
 import app.morphe.patcher.Fingerprint
-import app.morphe.patcher.extensions.InstructionExtensions.addInstructionsWithLabels
+import app.morphe.patcher.InstructionLocation.MatchAfterImmediately
+import app.morphe.patcher.checkCast
+import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.extensions.InstructionExtensions.getInstruction
+import app.morphe.patcher.fieldAccess
+import app.morphe.patcher.literal
+import app.morphe.patcher.methodCall
+import app.morphe.patcher.opcode
 import app.morphe.patcher.patch.PatchException
-import app.morphe.patcher.patch.bytecodePatch
-import app.morphe.patcher.string
+import app.morphe.patcher.patch.patch
+import app.morphe.patcher.util.registersUsed
 import app.morphe.patcher.util.smali.ExternalLabel
-import app.morphe.util.findFreeRegister
-import app.morphe.util.matchSingle
-import com.android.tools.smali.dexlib2.AccessFlags
-
-private const val HIDE_SHARE_BUTTON = "$PREF_CALL_DESCRIPTOR->hideShareButton()Z"
+import com.android.tools.smali.dexlib2.Opcode
 
 @Suppress("unused")
-val hideShareButtonPatch = bytecodePatch(
+val hideShareButtonPatch = patch(
     name = "Hide share button",
-    description = "Hides the share button on posts and reels",
+    description = "Hides the share button on posts, reels and stories",
 ) {
     dependsOn(settingsPatch)
     compatibleWith(COMPATIBILITY_INSTAGRAM)
 
     execute {
         hideFeedUfiStates(
-            HIDE_SHARE_BUTTON,
+            "$PREF_CALL_DESCRIPTOR->hideFeedShareButton()Z",
             ", isShareEnabled=",
             ", shouldShowShareCountInUfi=",
         )
 
         val reels = Fingerprint(
-            accessFlags = listOf(AccessFlags.PUBLIC, AccessFlags.STATIC, AccessFlags.FINAL),
             returnType = "Z",
-            filters = listOf(string("android_purge_26_q3_UfiUseCase_shouldShowShareButton")),
-            custom = { method, _ ->
-                "Lcom/instagram/clips/intf/ClipsViewerConfig;" in method.parameterTypes
-            },
-        ).matchSingle().method
-        val scratch = reels.findFreeRegister(0)
-        if (scratch > 15) throw PatchException("No encodable register for the Reels share setting")
+            parameters = listOf("Lcom/instagram/clips/intf/ClipsViewerConfig;", "L", "L", "L"),
+            filters = listOf(
+                literal("non_sponsored_product".hashCode()),
+                fieldAccess(definingClass = "Lcom/instagram/clips/intf/ClipsViewerConfig;", type = "Z", opcode = Opcode.IGET_BOOLEAN),
+                literal("disable_share".hashCode()),
+                literal("ig_media_sharing_disabled".hashCode()),
+            ),
+        ).method
         // Instagram's false result selects the hidden state for both the button and count.
-        reels.addInstructionsWithLabels(
+        reels.addInstructions(
             0,
             """
-            $HIDE_SHARE_BUTTON
-            move-result v$scratch
-            if-eqz v$scratch, :original
-            const/4 v$scratch, 0x0
-            return v$scratch
+            $PREF_CALL_DESCRIPTOR->hideReelShareButton()Z
+            move-result t0
+            if-eqz t0, :original
+            const/4 t0, 0x0
+            return t0
             """.trimIndent(),
             ExternalLabel("original", reels.getInstruction(0)),
         )
+        val storyComponent = storyComponentType("StoryReshareButtonViewComponent")
+        // The component has separate button and label visibility gates, shared by
+        // both layouts. Leave its independent layout-selection boolean untouched.
+        val storyStates = listOf(
+            listOf(
+                opcode(Opcode.IF_NEZ, location = MatchAfterImmediately()),
+                fieldAccess(definingClass = storyComponent, opcode = Opcode.IGET_OBJECT, location = MatchAfterImmediately()),
+            ),
+            listOf(
+                fieldAccess(definingClass = storyComponent, opcode = Opcode.IGET_OBJECT, location = MatchAfterImmediately()),
+                methodCall(name = "getValue", parameters = emptyList(), returnType = "Ljava/lang/Object;", location = MatchAfterImmediately()),
+            ),
+        ).map { tail ->
+            Fingerprint(
+                returnType = "V",
+                parameters = listOf("Ljava/lang/Object;", "Ljava/lang/Object;"),
+                filters = listOf(
+                    checkCast(storyComponent),
+                    fieldAccess(type = "Z", opcode = Opcode.IGET_BOOLEAN),
+                    opcode(Opcode.IF_EQZ, location = MatchAfterImmediately()),
+                ) + tail,
+            )
+        }
+        storyStates.sortedByDescending { it.instructionMatches[1].index }.forEach { fingerprint ->
+            val read = fingerprint.instructionMatches[1]
+            val registers = read.instruction.registersUsed
+            if (registers.size != 2 || fingerprint.instructionMatches[2].instruction.registersUsed != listOf(registers[0])) {
+                throw PatchException("Unexpected story share visibility branch")
+            }
+            val visible = registers[0]
+            fingerprint.method.addInstructions(
+                read.index + 1,
+                """
+                if-eqz v$visible, :original
+                $PREF_CALL_DESCRIPTOR->hideStoryShareButton()Z
+                move-result v$visible
+                xor-int/lit8 v$visible, v$visible, 0x1
+                """.trimIndent(),
+                ExternalLabel("original", fingerprint.method.getInstruction(read.index + 1)),
+            )
+        }
         enableSettings("hideShareButton")
     }
 }

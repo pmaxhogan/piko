@@ -14,13 +14,27 @@ import app.crimera.patches.instagram.utils.enableSettings
 import app.morphe.patcher.Fingerprint
 import app.morphe.patcher.extensions.InstructionExtensions.addInstruction
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
-import app.morphe.patcher.extensions.InstructionExtensions.instructions
-import app.morphe.patcher.patch.bytecodePatch
+import app.morphe.patcher.patch.patch
 import app.morphe.patcher.string
+import app.morphe.util.indexOfFirstInstructionOrThrow
 import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
 
 private const val EXTENSION_CLASS = "$PATCHES_DESCRIPTOR/dm/InboxLock;"
+
+private object DirectInboxFragmentFingerprint : Fingerprint(
+    name = "onCreate",
+    parameters = listOf("Landroid/os/Bundle;"),
+    returnType = "V",
+    filters = listOf(string("DirectInboxFragment.onCreate")),
+)
+
+private object DirectInboxViewCreatedFingerprint : Fingerprint(
+    classFingerprint = DirectInboxFragmentFingerprint,
+    name = "onViewCreated",
+    parameters = listOf("Landroid/view/View;", "Landroid/os/Bundle;"),
+    returnType = "V",
+)
 
 // NotificationManagerCompat.notify(tag, id, notification), which Instagram posts its notifications through.
 private object NotifyFingerprint : Fingerprint(
@@ -53,7 +67,7 @@ private object InAppNotificationShowFingerprint : Fingerprint(
 
 @Suppress("unused")
 val inboxLockPatch =
-    bytecodePatch(
+    patch(
         name = "Inbox lock",
         description = "Asks for your fingerprint, face or screen lock before the inbox is shown.",
         default = true,
@@ -63,9 +77,14 @@ val inboxLockPatch =
 
         execute {
             instagramInitHook.fingerprint.method.apply {
-                val superIndex = instructions.indexOfFirst { it.opcode == Opcode.INVOKE_SUPER }
-                addInstruction(superIndex + 1, "invoke-static {}, $EXTENSION_CLASS->init()V")
+                val superIndex = indexOfFirstInstructionOrThrow(Opcode.INVOKE_SUPER)
+                addInstruction(superIndex + 1, "invoke-static/range {p0 .. p0}, $EXTENSION_CLASS->init(Landroid/app/Application;)V")
             }
+
+            DirectInboxViewCreatedFingerprint.method.addInstruction(
+                0,
+                "invoke-static/range {p1 .. p1}, $EXTENSION_CLASS->registerInboxView(Landroid/view/View;)V",
+            )
 
             NotifyFingerprint.method.apply {
                 // Parameter positions are found by type because Meta reorders them between builds.

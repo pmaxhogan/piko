@@ -8,6 +8,8 @@
 package app.morphe.extension.instagram.entity;
 
 
+import com.instagram.common.session.UserSession;
+
 public class ProfileInfo extends Entity {
     protected final Object obj;
 
@@ -29,10 +31,17 @@ public class ProfileInfo extends Entity {
         return (Boolean) profileRelatedDetails.getField("fieldName");
     }
 
+    public UserSession getUserSession() throws Exception {
+        return (UserSession) getUserDetailViewModel().getField("sessionField");
+    }
+
     public UserData getUserData() throws Exception {
-        Entity userDetailViewModel = getUserDetailViewModel();
-        Object userDataObject = userDetailViewModel.getField("fieldName");
-        return new UserData(userDataObject);
+        return new UserData(getProfileUser(getUserDetailViewModel().getObject()));
+    }
+
+    public static Object getProfileUser(Object viewModel) {
+        // Replaced with the active profile state read from Instagram's view model.
+        return null;
     }
 
 }

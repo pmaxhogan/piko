@@ -13,25 +13,23 @@ import android.content.Context;
 import android.preference.PreferenceScreen;
 import android.preference.Preference;
 import android.preference.PreferenceCategory;
-import android.text.format.DateFormat;
-import java.text.SimpleDateFormat;
-import java.util.Date;
 import java.util.TreeMap;
 import java.util.Map;
 import java.util.List;
-import java.util.Locale;
-
-import app.morphe.extension.instagram.patches.devFlags.RecommendedFlags;
 import app.morphe.extension.instagram.patches.devFlags.Flag;
+import app.morphe.extension.instagram.patches.devFlags.RecommendedFlags;
 
-import app.morphe.extension.crimera.downloader.StorageUtils;
+
+import app.morphe.extension.crimera.legacydownloader.StorageUtils;
+import app.morphe.extension.crimera.sharedPreference.SharedPref;
 import app.morphe.extension.instagram.patches.Links;
 import app.morphe.extension.instagram.patches.customise.font.FontStorage;
 import app.morphe.extension.instagram.patches.focusLock.FocusLock;
 import app.morphe.extension.instagram.patches.focusLock.FocusLockTargets;
 import app.morphe.extension.instagram.settings.SettingsStatus;
-import app.morphe.extension.crimera.settings.BooleanSetting;
+import app.morphe.extension.instagram.settings.BooleanSetting;
 import app.morphe.extension.instagram.settings.Settings;
+import app.morphe.extension.instagram.settings.preference.fragments.FragmentHook;
 import app.morphe.extension.instagram.settings.preference.widgets.*;
 import app.morphe.extension.shared.Utils;
 import app.morphe.extension.instagram.utils.Pref;
@@ -49,12 +47,64 @@ public class ScreenBuilder {
         this.helper = helper;
     }
 
+    public void buildFragment(String fragmentName) {
+        if (Constants.PIKO_FRAGMENT_SETTINGS.equals(fragmentName)) {
+            buildSettingsPage();
+        } else if (Constants.PIKO_FRAGMENT_ADS.equals(fragmentName)) {
+            buildAdsSection();
+        } else if (Constants.PIKO_FRAGMENT_GHOST.equals(fragmentName)) {
+            ghostSection();
+        } else if (Constants.PIKO_FRAGMENT_STORY.equals(fragmentName)) {
+            storySection();
+        } else if (Constants.PIKO_FRAGMENT_LINKS.equals(fragmentName)) {
+            linksSection();
+        } else if (Constants.PIKO_FRAGMENT_DISTRACTION_FREE.equals(fragmentName)) {
+            distractionFreeSection();
+        } else if (Constants.PIKO_FRAGMENT_APPEARANCE.equals(fragmentName)) {
+            buildAppearanceSection();
+        } else if (Constants.PIKO_FRAGMENT_PROFILE.equals(fragmentName)) {
+            buildProfileSection();
+        } else if (Constants.PIKO_FRAGMENT_POSTS.equals(fragmentName)) {
+            buildPostsSection();
+        } else if (Constants.PIKO_FRAGMENT_REELS.equals(fragmentName)) {
+            buildReelsSection();
+        } else if (Constants.PIKO_FRAGMENT_DOWNLOAD_MEDIA.equals(fragmentName)) {
+            buildDownloadSection();
+        } else if (Constants.PIKO_FRAGMENT_NAV_BTNS.equals(fragmentName)) {
+            buildNavigationSection();
+        } else if (Constants.PIKO_FRAGMENT_DEV_OPTIONS.equals(fragmentName)) {
+            buildDeveloperSection();
+        } else if (Constants.PIKO_FRAGMENT_ABOUT.equals(fragmentName)) {
+            aboutSection(SettingsStatus.FLAGS);
+        } else if (Constants.PIKO_FRAGMENT_ACTION_BAR.equals(fragmentName)) {
+            buildActionBarSection();
+        } else if (Constants.PIKO_FRAGMENT_DM.equals(fragmentName)) {
+            dmSection();
+        } else if (Constants.PIKO_FRAGMENT_FILTER_CONTENT.equals(fragmentName)) {
+            filterContentSection();
+        } else if (RecommendedFlagsScreen.isFlagsScreen(fragmentName)) {
+            RecommendedFlagsScreen.build(context, screen, fragmentName, false, RecommendedFlags.getFlags(false));
+        } else if (Constants.PIKO_FRAGMENT_FOCUS_LOCK.equals(fragmentName)) {
+            buildFocusLockSection();
+        } else if (Constants.PIKO_FRAGMENT_INSTANTS.equals(fragmentName)) {
+            buildInstantsSection();
+        } else if (Constants.PIKO_FRAGMENT_FONT.equals(fragmentName)) {
+            buildFontSection();
+        }
+    }
+
+    public void buildFragmentForSearch(String fragmentName, List<Flag> flags) {
+        if (RecommendedFlagsScreen.isFlagsScreen(fragmentName)) {
+            RecommendedFlagsScreen.build(context, screen, fragmentName, true, flags);
+        } else {
+            buildFragment(fragmentName);
+        }
+    }
+
     private void addPreference(Preference pref) {
         addPreference(null, pref);
     }
 
-    // Adding preference category might be used in the future
-    // to segregate the preference inside the fragment
     private void addPreference(PreferenceCategory category, Preference pref) {
         if (category != null) {
             category.addPreference(pref);
@@ -95,41 +145,51 @@ public class ScreenBuilder {
     }
 
     public void buildFontSection() {
-        if (!(SettingsStatus.fontSection())) return;
+        if (SettingsStatus.customFont) {
+            // Written here rather than left to the preference framework, which persists only after
+            // this listener has run - FontStorage.useSystemFont() has to read the new value straight
+            // away, from load() on the next start up.
+            SwitchPref useSystemFont = new SwitchPref(context);
+            useSystemFont.setTitle(str("piko_use_system_font"));
+            useSystemFont.setSummary(str("piko_use_system_font_desc"));
+            useSystemFont.setKey(Settings.USE_SYSTEM_FONT.key);
+            useSystemFont.setPersistent(false);
+            useSystemFont.setChecked(FontStorage.useSystemFont());
+            useSystemFont.setOnPreferenceChangeListener((preference, newValue) -> {
+                FontStorage.setUseSystemFont(Boolean.TRUE.equals(newValue));
+                return true;
+            });
+            addPreference(useSystemFont);
 
-        // Written here rather than left to the preference framework, which persists only after
-        // this listener has run - FontStorage.useSystemFont() has to read the new value straight
-        // away, from load() on the next start up.
-        SwitchPref useSystemFont = new SwitchPref(context);
-        useSystemFont.setTitle(str("piko_use_system_font"));
-        useSystemFont.setSummary(str("piko_use_system_font_desc"));
-        useSystemFont.setKey(Settings.USE_SYSTEM_FONT.key);
-        useSystemFont.setPersistent(false);
-        useSystemFont.setChecked(FontStorage.useSystemFont());
-        useSystemFont.setOnPreferenceChangeListener((preference, newValue) -> {
-            FontStorage.setUseSystemFont(Boolean.TRUE.equals(newValue));
-            Utils.showToastShort(str("piko_restart_app"));
-            return true;
-        });
-        addPreference(useSystemFont);
+            addPreference(helper.buttonPreference(
+                    str("piko_pref_add_font"),
+                    str("piko_pref_add_font_desc"),
+                    "piko_pref_add_font"
+            ));
 
-        addPreference(helper.buttonPreference(
-                str("piko_pref_add_font"),
-                str("piko_pref_add_font_desc"),
-                "piko_pref_add_font"
-        ));
-
-        addPreference(helper.buttonPreference(
-                str("piko_pref_delete_font"),
-                "",
-                "piko_pref_delete_font"
-        ));
+            addPreference(helper.buttonPreference(
+                    str("piko_pref_delete_font"),
+                    "",
+                    "piko_pref_delete_font"
+            ));
+        }
+        if (SettingsStatus.customEmojiFont) {
+            addPreference(helper.buttonPreference(
+                    str("piko_pref_add_emoji"),
+                    str("piko_pref_add_font_desc"),
+                    "piko_pref_add_emoji"
+            ));
+            addPreference(helper.buttonPreference(
+                    str("piko_pref_delete_emoji"),
+                    "",
+                    "piko_pref_delete_emoji"
+            ));
+        }
     }
 
     public void buildDeveloperSection() {
         if (!(SettingsStatus.developerOptionsSection())) return;
 
-        // PreferenceCategory category= addCategory(str("piko_category_dev_options"));
         if (SettingsStatus.recommendedFlags) {
             addPreference(
                     helper.buttonPreference(
@@ -140,24 +200,6 @@ public class ScreenBuilder {
             );
         }
 
-        if (SettingsStatus.unlockEmployeeOptions) {
-            addPreference(
-                    helper.switchPreference(
-                            str("piko_enable_emp_options"),
-                            str("piko_enable_emp_options_desc"),
-                            Settings.ENABLE_EMP_OPTIONS
-                    )
-            );
-        }
-        if (SettingsStatus.allowUserNetworkCertificate) {
-            addPreference(
-                    helper.switchPreference(
-                            str("piko_allow_user_network_certificate"),
-                            str("piko_allow_user_network_certificate_desc"),
-                            Settings.ALLOW_USER_NETWORK_CERTIFICATE
-                    )
-            );
-        }
         if (SettingsStatus.enableDeveloperOptions) {
             addPreference(
                     helper.switchPreference(
@@ -167,10 +209,13 @@ public class ScreenBuilder {
                     )
             );
             addPreference(
-                    helper.switchPreference(
-                            str("piko_directly_open_metaconfig"),
-                            str("piko_directly_open_metaconfig_desc"),
-                            Settings.DIRECTLY_OPEN_METACONFIG
+                    helper.availableWhen(
+                            helper.switchPreference(
+                                    str("piko_directly_open_metaconfig"),
+                                    str("piko_directly_open_metaconfig_desc"),
+                                    Settings.DIRECTLY_OPEN_METACONFIG
+                            ),
+                            () -> SharedPref.getBooleanPref(Settings.DEVELOPER_OPTIONS)
                     )
             );
             addPreference(
@@ -225,12 +270,39 @@ public class ScreenBuilder {
     public void dmSection() {
         if (!(SettingsStatus.dmSection())) return;
 
+        if (SettingsStatus.disableDisappearingMessagesGesture) {
+            addPreference(
+                    helper.switchPreference(
+                            str("piko_disable_disappearing_messages_gesture"),
+                            str("piko_disable_disappearing_messages_gesture_desc"),
+                            Settings.DISABLE_DISAPPEARING_MESSAGES_GESTURE
+                    )
+            );
+        }
+
+        if (SettingsStatus.sendKeyboardGifs) {
+            addPreference(
+                    helper.switchPreference(
+                            str("piko_send_keyboard_gifs"),
+                            str("piko_send_keyboard_gifs_desc"),
+                            Settings.SEND_KEYBOARD_GIFS
+                    )
+            );
+        }
+
         if (SettingsStatus.unlimitedReplaysOnEphemeralMedia) {
             addPreference(
                     helper.switchPreference(
                             str("piko_unlimited_replays"),
                             str("piko_unlimited_replays_desc"),
                             Settings.UNLIMITED_REPLAYS
+                    )
+            );
+            addPreference(
+                    helper.switchPreference(
+                            str("piko_ephemeral_caption"),
+                            str("piko_ephemeral_caption_desc"),
+                            Settings.EPHEMERAL_MEDIA_CAPTION
                     )
             );
         }
@@ -254,10 +326,43 @@ public class ScreenBuilder {
                     )
             );
             addPreference(
+                    helper.availableWhen(
+                            helper.switchPreference(
+                                    str("piko_inbox_lock_notifications"),
+                                    str("piko_inbox_lock_notifications_desc"),
+                                    Settings.INBOX_LOCK_NOTIFICATIONS
+                            ),
+                            () -> SharedPref.getBooleanPref(Settings.INBOX_LOCK)
+                    )
+            );
+        }
+
+        if (SettingsStatus.hiddenChats) {
+            addPreference(
                     helper.switchPreference(
-                            str("piko_inbox_lock_notifications"),
-                            str("piko_inbox_lock_notifications_desc"),
-                            Settings.INBOX_LOCK_NOTIFICATIONS
+                            str("piko_hidden_chats"),
+                            str("piko_hidden_chats_desc"),
+                            Settings.HIDDEN_CHATS
+                    )
+            );
+            addPreference(
+                    helper.availableWhen(
+                            helper.buttonPreference(
+                                    str("piko_view_hidden_chats"),
+                                    "",
+                                    "view_hidden_chats"
+                            ),
+                            () -> SharedPref.getBooleanPref(Settings.HIDDEN_CHATS)
+                    )
+            );
+            addPreference(
+                    helper.availableWhen(
+                            helper.switchPreference(
+                                    str("piko_hidden_chats_mute"),
+                                    str("piko_hidden_chats_mute_desc"),
+                                    Settings.HIDDEN_CHATS_MUTE
+                            ),
+                            () -> SharedPref.getBooleanPref(Settings.HIDDEN_CHATS)
                     )
             );
         }
@@ -283,8 +388,6 @@ public class ScreenBuilder {
     public void ghostSection() {
         if (!(SettingsStatus.ghostSection())) return;
 
-        // PreferenceCategory category= addCategory(str("piko_category_ghost"));
-
         addPreference(
                 helper.switchPreference(
                         str("piko_turn_on_all_ghost_modes"),
@@ -299,6 +402,15 @@ public class ScreenBuilder {
                             str("piko_view_stories_anonymously"),
                             "",
                             Settings.VIEW_STORIES_ANONYMOUSLY
+                    )
+            );
+        }
+        if (SettingsStatus.pauseReelsWatchHistory) {
+            addPreference(
+                    helper.switchPreference(
+                            str("piko_pause_reels_watch_history"),
+                            "",
+                            Settings.PAUSE_REELS_WATCH_HISTORY
                     )
             );
         }
@@ -338,13 +450,25 @@ public class ScreenBuilder {
                     )
             );
         }
+        if (SettingsStatus.markAsReadAfterReply) {
+            addPreference(
+                    helper.availableWhen(
+                            helper.switchPreference(
+                                    str("piko_mark_as_read_after_reply"),
+                                    str("piko_mark_as_read_after_reply_desc"),
+                                    Settings.MARK_AS_READ_AFTER_REPLY
+                            ),
+                            () -> SharedPref.getBooleanPref(Settings.VIEW_DM_ANONYMOUSLY)
+                                    || SharedPref.getBooleanPref(Settings.TURN_ON_ALL_GHOST_MODES)
+                    )
+            );
+        }
 
     }
 
     public void linksSection() {
         if (!(SettingsStatus.linksSection())) return;
 
-        // PreferenceCategory category= addCategory(str("piko_category_links"));
         if (SettingsStatus.openLinksExternally) {
             addPreference(
                     helper.switchPreference(
@@ -377,8 +501,6 @@ public class ScreenBuilder {
     public void distractionFreeSection() {
         if (!(SettingsStatus.distractionFreeSection())) return;
 
-        // PreferenceCategory category= addCategory(str("piko_category_distraction_free"));
-
         if (SettingsStatus.focusLock) {
             addPreference(
                     helper.buttonPreference(
@@ -401,6 +523,13 @@ public class ScreenBuilder {
                     str("piko_hide_stories_tray"),
                     str("piko_hide_stories_tray_desc"),
                     Settings.HIDE_STORIES_TRAY
+            );
+        }
+        if (SettingsStatus.hideHiddenRequests) {
+            addLockableSwitch(
+                    str("piko_hide_hidden_requests"),
+                    str("piko_hide_hidden_requests_desc"),
+                    Settings.HIDE_HIDDEN_REQUESTS
             );
         }
         if (SettingsStatus.disableHighlights) {
@@ -431,6 +560,15 @@ public class ScreenBuilder {
                     Settings.DISABLE_COMMENTS
             );
         }
+        if (SettingsStatus.hideFeedPosts) {
+            addPreference(
+                    helper.switchPreference(
+                            str("piko_hide_feed_posts"),
+                            str("piko_hide_feed_posts_desc"),
+                            Settings.HIDE_FEED_POSTS
+                    )
+            );
+        }
         if (SettingsStatus.limitFollowingFeed) {
             addLockableSwitch(
                     str("piko_limit_following_feed"),
@@ -438,14 +576,14 @@ public class ScreenBuilder {
                     Settings.LIMIT_FOLLOWING_FEED
             );
         }
-        if (SettingsStatus.disableDiscoverPeople) {
-            addPreference(
-                    helper.switchPreference(
-                            str("piko_disable_discover_people"),
-                            "",
-                            Settings.DISABLE_DISCOVER_PEOPLE
-                    )
-            );
+        if (SettingsStatus.disableDiscoverPeople || SettingsStatus.recommendedFlags) {
+            BooleanSetting setting = Settings.hideSuggestedAccounts();
+            SwitchPref hideSuggested = new SwitchPref(context);
+            hideSuggested.setKey(setting.key);
+            hideSuggested.setTitle(str("piko_disable_discover_people"));
+            // A framework default would be saved on first display and outlive this patch configuration.
+            hideSuggested.setChecked(setting.defaultValue);
+            addPreference(hideSuggested);
         }
         if (SettingsStatus.disableReelsScrolling) {
             addLockableSwitch(
@@ -475,30 +613,39 @@ public class ScreenBuilder {
                     Settings.HIDE_REELS_FOLLOW_BUTTON
             );
         }
+        if (SettingsStatus.hideLikes) {
+            addPreference(
+                    helper.multiSelectListPref(
+                            str("piko_hide_likes"),
+                            "",
+                            Settings.HIDE_LIKE_BUTTON_SURFACES
+                    )
+            );
+        }
         if (SettingsStatus.hideShareButton) {
             addPreference(
-                    helper.switchPreference(
+                    helper.multiSelectListPref(
                             str("piko_hide_share_button"),
                             "",
-                            Settings.HIDE_SHARE_BUTTON
+                            Settings.HIDE_SHARE_BUTTON_SURFACES
                     )
             );
         }
         if (SettingsStatus.hideSaveButtons) {
             addPreference(
-                    helper.switchPreference(
+                    helper.multiSelectListPref(
                             str("piko_hide_save_buttons"),
                             "",
-                            Settings.HIDE_SAVE_BUTTONS
+                            Settings.HIDE_SAVE_BUTTON_SURFACES
                     )
             );
         }
         if (SettingsStatus.hideReshareButton) {
             addPreference(
-                    helper.switchPreference(
+                    helper.multiSelectListPref(
                             str("piko_hide_reshare_button"),
                             "",
-                            Settings.HIDE_RESHARE_BUTTON
+                            Settings.HIDE_RESHARE_BUTTON_SURFACES
                     )
             );
         }
@@ -552,11 +699,8 @@ public class ScreenBuilder {
     }
 
     /**
-     * The Focus Lock screen: what to hold, for how long, and the lock itself.
-     *
-     * The picker lists the same settings as the Distraction free screen, by the same names, so
-     * it is obvious what each entry will do. Everything except the action row is disabled while
-     * the lock is on, since changing it then would defeat the point.
+     * The picker offers only targets this build can lock. While a lock is active, its duration
+     * and selected targets stay fixed so the lock cannot be weakened from this screen.
      */
     public void buildFocusLockSection() {
         if (!SettingsStatus.focusLock) return;
@@ -590,16 +734,19 @@ public class ScreenBuilder {
         }
     }
 
-    public void buildMiscSection() {
-        if (!(SettingsStatus.miscSection())) return;
-
-        // PreferenceCategory category= addCategory(str("piko_category_misc"));
+    private void buildAppearanceSection() {
+        if (SettingsStatus.changeAppIcon) {
+            addPreference(new AppIconPreference(context));
+        }
         if (MaterialYouTheme.isAmoledAvailable()) {
             addPreference(
-                    helper.switchPreference(
-                            str("piko_amoled_title"),
-                            "",
-                            Settings.AMOLED_THEME
+                    helper.availableWhen(
+                            helper.switchPreference(
+                                    str("piko_amoled_title"),
+                                    "",
+                                    Settings.AMOLED_THEME
+                            ),
+                            () -> MaterialYouTheme.canEnableAmoled(context)
                     )
             );
         }
@@ -621,15 +768,6 @@ public class ScreenBuilder {
                     )
             );
         }
-        if (SettingsStatus.unlockPlusBenefits) {
-            addPreference(
-                    helper.switchPreference(
-                            str("piko_unlock_plus_benefits"),
-                            str("piko_unlock_plus_benefits_desc"),
-                            Settings.UNLOCK_PLUS_BENEFITS
-                    )
-            );
-        }
         if (SettingsStatus.changeLikeAnimation) {
             addPreference(
                     helper.listPreference(
@@ -639,31 +777,18 @@ public class ScreenBuilder {
                     )
             );
         }
-        if (SettingsStatus.disableAnalytics) {
+        if (SettingsStatus.removeEmptyBottomSpace) {
             addPreference(
                     helper.switchPreference(
-                            str("piko_disable_analytics"),
-                            str("piko_disable_analytics_desc"),
-                            Settings.DISABLE_ANALYTICS
-                    )
-            );
-            addPreference(
-                    helper.buttonPreference(
-                            str("piko_delete_analytics_cache"),
+                            str("piko_remove_empty_bottom_space"),
                             "",
-                            "piko_delete_analytics_cache"
+                            Settings.REMOVE_EMPTY_BOTTOM_SPACE
                     )
             );
         }
-        if (SettingsStatus.moreOptionsOnPost) {
-            addPreference(
-                    helper.switchPreference(
-                            str("piko_enable_more_options_on_post"),
-                            str("piko_enable_more_options_on_post_desc"),
-                            Settings.ENABLE_MORE_OPTIONS_ON_POST
-                    )
-            );
-        }
+    }
+
+    private void buildProfileSection() {
         if (SettingsStatus.followBackIndicator) {
             addPreference(
                     helper.switchPreference(
@@ -672,12 +797,19 @@ public class ScreenBuilder {
                             Settings.FOLLOW_BACK_INDICATOR
                     )
             );
-
+        }
+        if (SettingsStatus.followBackIndicator || SettingsStatus.followListNonFollowerBadge) {
             addPreference(
-                    helper.switchPreference(
-                            str("piko_fbi_color_indicator"),
-                            str("piko_fbi_color_indicator_desc"),
-                            Settings.FOLLOW_BACK_COLOR_INDICATOR
+                    helper.availableWhen(
+                            helper.switchPreference(
+                                    str("piko_fbi_color_indicator"),
+                                    "",
+                                    Settings.FOLLOW_BACK_COLOR_INDICATOR
+                            ),
+                            () -> (SettingsStatus.followBackIndicator
+                                    && SharedPref.getBooleanPref(Settings.FOLLOW_BACK_INDICATOR))
+                                    || (SettingsStatus.followListNonFollowerBadge
+                                    && SharedPref.getBooleanPref(Settings.FOLLOW_LIST_NON_FOLLOWER_BADGE))
                     )
             );
         }
@@ -687,6 +819,18 @@ public class ScreenBuilder {
                             str("piko_follow_list_non_follower_badge"),
                             str("piko_follow_list_non_follower_badge_desc"),
                             Settings.FOLLOW_LIST_NON_FOLLOWER_BADGE
+                    )
+            );
+        }
+    }
+
+    private void buildPostsSection() {
+        if (SettingsStatus.moreOptionsOnPost) {
+            addPreference(
+                    helper.switchPreference(
+                            str("piko_enable_more_options_on_post"),
+                            str("piko_enable_more_options_on_post_desc"),
+                            Settings.ENABLE_MORE_OPTIONS_ON_POST
                     )
             );
         }
@@ -708,14 +852,22 @@ public class ScreenBuilder {
                     )
             );
         }
-        if (SettingsStatus.removeEmptyBottomSpace) {
-            addPreference(
-                    helper.switchPreference(
-                            str("piko_remove_empty_bottom_space"),
-                            "",
-                            Settings.REMOVE_EMPTY_BOTTOM_SPACE
-                    )
-            );
+    }
+
+    private void buildReelsSection() {
+        if (SettingsStatus.resumeReelsAfterScrolling) {
+            addPreference(helper.switchPreference(
+                    str("piko_resume_reels_after_scrolling"),
+                    str("piko_resume_reels_after_scrolling_desc"),
+                    Settings.RESUME_REELS_AFTER_SCROLLING
+            ));
+        }
+        if (SettingsStatus.hideReelsCommentBar) {
+            addPreference(helper.switchPreference(
+                    str("piko_hide_reels_comment_bar"),
+                    str("piko_hide_reels_comment_bar_desc"),
+                    Settings.HIDE_REELS_COMMENT_BAR
+            ));
         }
     }
 
@@ -739,10 +891,35 @@ public class ScreenBuilder {
     }
 
     public void buildDownloadSection() {
-        if (!SettingsStatus.downloadSection()) return;
+        boolean mediaDownloads = SettingsStatus.downloadMedia || SettingsStatus.saveMediaCommentButton;
+        if (mediaDownloads) {
+            addInternalDownloadPreferences();
+        }
+        if (mediaDownloads || SettingsStatus.downloadVoiceMessage) {
+            addDownloadFilePreferences(mediaDownloads);
+        }
+        if (!SettingsStatus.downloadWithExternalDownloader) return;
 
-        // PreferenceCategory category= addCategory(str("piko_category_download_media"));
+        addPreference(
+                helper.switchPreference(
+                        str("piko_download_with_external_downloader"),
+                        "",
+                        Settings.DOWNLOAD_WITH_EXTERNAL_DOWNLOADER
+                )
+        );
+        addPreference(
+                helper.availableWhen(
+                        helper.editTextPreference(
+                                str("piko_external_downloader_package_name"),
+                                Pref.externalDownloaderPackageName(),
+                                Settings.EXTERNAL_DOWNLOADER_PACKAGE_NAME
+                        ),
+                        () -> SharedPref.getBooleanPref(Settings.DOWNLOAD_WITH_EXTERNAL_DOWNLOADER)
+                )
+        );
+    }
 
+    private void addInternalDownloadPreferences() {
         addPreference(
                 helper.switchPreference(
                         str("piko_enable_download"),
@@ -751,12 +928,12 @@ public class ScreenBuilder {
                 )
         );
 
-        if (SettingsStatus.feedDownloadButton) {
+        if (SettingsStatus.feedDownloadButton || SettingsStatus.reelDownloadButton
+                || SettingsStatus.storyDownloadButton) {
             addPreference(
-                    helper.switchPreference(
-                            str("piko_feed_download_button"),
-                            str("piko_feed_download_button_desc"),
-                            Settings.FEED_DOWNLOAD_BUTTON
+                    helper.availableWhen(
+                            new DownloadButtonPreference(context),
+                            () -> SharedPref.getBooleanPref(Settings.ENABLE_DOWNLOAD)
                     )
             );
         }
@@ -770,13 +947,15 @@ public class ScreenBuilder {
             );
         }
 
-        addPreference(
-                helper.switchPreference(
-                        str("piko_enable_direct_download"),
-                        str("piko_enable_direct_download_desc"),
-                        Settings.ENABLE_DIRECT_DOWNLOAD
-                )
-        );
+        if (SettingsStatus.downloadMedia) {
+            addPreference(
+                    helper.switchPreference(
+                            str("piko_enable_direct_download"),
+                            str("piko_enable_direct_download_desc"),
+                            Settings.ENABLE_DIRECT_DOWNLOAD
+                    )
+            );
+        }
 
         addPreference(
                 helper.switchPreference(
@@ -788,19 +967,50 @@ public class ScreenBuilder {
 
         addPreference(
                 helper.switchPreference(
+                        str("piko_prefer_dash_format"),
+                        str("piko_prefer_dash_format_desc"),
+                        Settings.PREFER_DASH_FORMAT
+                )
+        );
+
+        addPreference(
+                helper.availableWhen(
+                        helper.switchPreference(
+                                str("piko_dash_audio_aac_lc"),
+                                str("piko_dash_audio_aac_lc_desc"),
+                                Settings.DASH_AUDIO_AAC_LC
+                        ),
+                        () -> SharedPref.getBooleanPref(Settings.PREFER_DASH_FORMAT)
+                )
+        );
+
+        addPreference(
+                helper.switchPreference(
                         str("piko_embed_download_metadata"),
                         str("piko_embed_download_metadata_desc"),
                         Settings.EMBED_DOWNLOAD_METADATA
                 )
         );
+    }
 
+    private void addDownloadFilePreferences(boolean showNameTemplate) {
         addPreference(
-                helper.downloadFileNameTemplatePreference(
-                        str("piko_download_file_name_template"),
-                        Pref.downloadFileNameTemplate(),
-                        Settings.DOWNLOAD_FILE_NAME_TEMPLATE
+                helper.listPreference(
+                        str("piko_download_conflict_policy"),
+                        str("piko_download_conflict_policy_desc"),
+                        Settings.DOWNLOAD_CONFLICT_POLICY
                 )
         );
+
+        if (showNameTemplate) {
+            addPreference(
+                    helper.downloadFileNameTemplatePreference(
+                            str("piko_download_file_name_template"),
+                            Pref.downloadFileNameTemplate(),
+                            Settings.DOWNLOAD_FILE_NAME_TEMPLATE
+                    )
+            );
+        }
 
         addPreference(
                 helper.buttonPreference(
@@ -810,23 +1020,6 @@ public class ScreenBuilder {
                 )
         );
 
-        if(SettingsStatus.downloadWithExternalDownloader) {
-            addPreference(
-                    helper.switchPreference(
-                            str("piko_download_with_external_downloader"),
-                            "",
-                            Settings.DOWNLOAD_WITH_EXTERNAL_DOWNLOADER
-                    )
-            );
-
-            addPreference(
-                    helper.editTextPreference(
-                            str("piko_external_downloader_package_name"),
-                            Pref.externalDownloaderPackageName(),
-                            Settings.EXTERNAL_DOWNLOADER_PACKAGE_NAME
-                    )
-            );
-        }
     }
 
     public void buildActionBarSection() {
@@ -888,23 +1081,10 @@ public class ScreenBuilder {
                     )
             );
 
-            addPreference(
-                    category,
-                    helper.editTextNumPreference(
-                            str("piko_filter_story_minimum_item_count"),
-                            str("piko_filter_story_minimum_item_count_desc"),
-                            Settings.FILTER_STORY_MIN_STORY_ITEMS
-                    )
-            );
-
-            addPreference(
-                    category,
-                    helper.editTextNumPreference(
-                            str("piko_filter_story_maximum_item_count"),
-                            str("piko_filter_story_maximum_item_count_desc"),
-                            Settings.FILTER_STORY_MAX_STORY_ITEMS
-                    )
-            );
+            addPreference(category, new StoryItemCountPreference(context, Settings.FILTER_STORY_MIN_STORY_ITEMS,
+                    str("piko_filter_story_minimum_item_count"), str("piko_filter_story_minimum_item_count_desc")));
+            addPreference(category, new StoryItemCountPreference(context, Settings.FILTER_STORY_MAX_STORY_ITEMS,
+                    str("piko_filter_story_maximum_item_count"), str("piko_filter_story_maximum_item_count_desc")));
         }
     }
 
@@ -926,50 +1106,6 @@ public class ScreenBuilder {
         );
     }
 
-    public void buildRecommendedFlagsSection() {
-
-        long lastModified = RecommendedFlags.getLastModified();
-        String lastModifiedAtString = "";
-        if (lastModified > 0L) {
-            Locale locale = context.getResources().getConfiguration().getLocales().get(0);
-            String skeleton = DateFormat.is24HourFormat(context) ? "yMMMEdHm" : "yMMMEdhm";
-            String pattern = DateFormat.getBestDateTimePattern(locale, skeleton);
-            String formattedDate = new SimpleDateFormat(pattern, locale).format(new Date(lastModified));
-            lastModifiedAtString = String.format(str("piko_rec_flags_last_modified_at"), formattedDate);
-        }
-        addPreference(
-            helper.buttonPreference(
-                    str("piko_rec_flags_refresh_file"),
-                    lastModifiedAtString,
-                    "piko_rec_flags_refresh_file"
-            )
-        );
-        List<Flag> recFlags = RecommendedFlags.getFlags();
-        // The flag names will be English only,
-        // as I want to keep it as a live service
-        // rather than triggering new build
-        // for every a new flag.
-        for(Flag flag : recFlags) {
-            if (flag.isLongType()) {
-                addPreference(
-                        helper.editTextNumPreference(
-                                flag.getName(),
-                                flag.getDesc(),
-                                flag.getCode()
-                        )
-                );
-            } else {
-                addPreference(
-                        helper.listPreference(
-                                flag.getName(),
-                                flag.getDesc(),
-                                flag.getCode()
-                        )
-                );
-            }
-        }
-    }
-
     public void aboutSection(TreeMap<String, Boolean> flags) {
 
         String appVersionText = String.format(str("piko_app_version"), Utils.getAppVersionName());
@@ -979,7 +1115,7 @@ public class ScreenBuilder {
                 helper.buttonPreference(
                         appVersionText,
                         "",
-                        appVersionText
+                        Constants.PIKO_APP_VERSION_PREFERENCE
                 )
         );
 
@@ -987,7 +1123,7 @@ public class ScreenBuilder {
                 helper.buttonPreference(
                         patchVersionText,
                         "",
-                        patchVersionText
+                        Constants.PIKO_PATCH_VERSION_PREFERENCE
                 )
         );
 
@@ -1024,6 +1160,7 @@ public class ScreenBuilder {
         );
 
         PreferenceCategory category = addCategory(str("piko_patch_info_title"));
+        category.setKey(Constants.PIKO_PATCH_INFO_PREFERENCE_CATEGORY);
         String enabledStr = str("piko_patch_enabled");
         String disabledStr = str("piko_patch_disabled");
 
@@ -1046,6 +1183,15 @@ public class ScreenBuilder {
     public void storySection() {
         if (!SettingsStatus.storySection()) return;
 
+        if (SettingsStatus.hideStoryFollowButton) {
+            addPreference(
+                    helper.switchPreference(
+                            str("piko_hide_story_follow_button"),
+                            str("piko_hide_story_follow_button_desc"),
+                            Settings.HIDE_STORY_FOLLOW_BUTTON
+                    )
+            );
+        }
         if (SettingsStatus.viewStoryMentions) {
             addPreference(
                     helper.switchPreference(
@@ -1061,6 +1207,15 @@ public class ScreenBuilder {
                             str("piko_disable_story_flipping"),
                             str("piko_disable_story_flipping_desc"),
                             Settings.DISABLE_STORY_FLIPPING
+                    )
+            );
+        }
+        if (SettingsStatus.disableStorySwipeUpReply) {
+            addPreference(
+                    helper.switchPreference(
+                            str("piko_disable_story_swipe_up_reply"),
+                            "",
+                            Settings.DISABLE_STORY_SWIPE_UP_REPLY
                     )
             );
         }
@@ -1084,153 +1239,82 @@ public class ScreenBuilder {
         }
         if (SettingsStatus.customiseStoryRingSize) {
             addPreference(
-                    helper.editTextNumPreference(
+                    new StoryRingSizePreference(context,
                             str("piko_customise_story_ring_size"),
-                            str("piko_customise_story_ring_size_desc"),
-                            Settings.CUSTOMISE_STORY_RING_SIZE
+                            str("piko_customise_story_ring_size_desc")
                     )
             );
         }
+    }
+
+    private void addHomeCategory(String key) {
+        addPreference(helper.categoryPreference(str(FragmentHook.titleKeyForFragment(key)), "", key));
     }
 
     public void buildSettingsPage() {
         if (SettingsStatus.adsSection()){
-            addPreference(
-                    helper.categoryPreference(
-                            str("piko_category_ads"),
-                            "",
-                            Constants.PIKO_FRAGMENT_ADS
-                    )
-            );
+            addHomeCategory(Constants.PIKO_FRAGMENT_ADS);
         }
 
         if (SettingsStatus.filterContentSection()){
-            addPreference(
-                    helper.categoryPreference(
-                            str("piko_category_filter_content"),
-                            "",
-                            Constants.PIKO_FRAGMENT_FILTER_CONTENT
-                    )
-            );
-        }
-
-        if (SettingsStatus.ghostSection()){
-            addPreference(
-                    helper.categoryPreference(
-                            str("piko_category_ghost"),
-                            "",
-                            Constants.PIKO_FRAGMENT_GHOST
-                    )
-            );
-        }
-
-        if (SettingsStatus.dmSection()){
-            addPreference(
-                    helper.categoryPreference(
-                            str("piko_category_dm"),
-                            "",
-                            Constants.PIKO_FRAGMENT_DM
-                    )
-            );
-        }
-
-        if (SettingsStatus.storySection()){
-            addPreference(
-                    helper.categoryPreference(
-                            str("piko_category_story"),
-                            "",
-                            Constants.PIKO_FRAGMENT_STORY
-                    )
-            );
-        }
-
-        if (SettingsStatus.linksSection()){
-            addPreference(
-                    helper.categoryPreference(
-                            str("piko_category_links"),
-                            "",
-                            Constants.PIKO_FRAGMENT_LINKS
-                    )
-            );
+            addHomeCategory(Constants.PIKO_FRAGMENT_FILTER_CONTENT);
         }
 
         if (SettingsStatus.distractionFreeSection()){
-            addPreference(
-                    helper.categoryPreference(
-                            str("piko_category_distraction_free"),
-                            "",
-                            Constants.PIKO_FRAGMENT_DISTRACTION_FREE
-                    )
-            );
+            addHomeCategory(Constants.PIKO_FRAGMENT_DISTRACTION_FREE);
         }
 
-        if (SettingsStatus.miscSection()){
-            addPreference(
-                    helper.categoryPreference(
-                            str("piko_category_misc"),
-                            "",
-                            Constants.PIKO_FRAGMENT_MISC
-                    )
-            );
+        if (SettingsStatus.ghostSection()){
+            addHomeCategory(Constants.PIKO_FRAGMENT_GHOST);
         }
 
-        if (SettingsStatus.downloadSection()){
-            addPreference(
-                    helper.categoryPreference(
-                            str("piko_category_downloads"),
-                            "",
-                            Constants.PIKO_FRAGMENT_DOWNLOAD_MEDIA
-                    )
-            );
+        if (SettingsStatus.dmSection()){
+            addHomeCategory(Constants.PIKO_FRAGMENT_DM);
+        }
+
+        if (SettingsStatus.profileSection()){
+            addHomeCategory(Constants.PIKO_FRAGMENT_PROFILE);
+        }
+
+        if (SettingsStatus.postsSection()){
+            addHomeCategory(Constants.PIKO_FRAGMENT_POSTS);
+        }
+
+        if (SettingsStatus.resumeReelsAfterScrolling || SettingsStatus.hideReelsCommentBar) {
+            addHomeCategory(Constants.PIKO_FRAGMENT_REELS);
+        }
+
+        if (SettingsStatus.storySection()){
+            addHomeCategory(Constants.PIKO_FRAGMENT_STORY);
         }
 
         if (SettingsStatus.instantsDownload){
-            addPreference(
-                    helper.categoryPreference(
-                            str("piko_instants_title"),
-                            "",
-                            Constants.PIKO_FRAGMENT_INSTANTS
-                    )
-            );
+            addHomeCategory(Constants.PIKO_FRAGMENT_INSTANTS);
         }
 
-        addPreference(
-                helper.categoryPreference(
-                        str("piko_category_action_bar"),
-                        "",
-                        Constants.PIKO_FRAGMENT_ACTION_BAR
-                )
-        );
+        if (SettingsStatus.linksSection()){
+            addHomeCategory(Constants.PIKO_FRAGMENT_LINKS);
+        }
+
+        if (SettingsStatus.downloadSection()){
+            addHomeCategory(Constants.PIKO_FRAGMENT_DOWNLOAD_MEDIA);
+        }
+
+        if (SettingsStatus.appearanceSection()){
+            addHomeCategory(Constants.PIKO_FRAGMENT_APPEARANCE);
+        }
+
+        addHomeCategory(Constants.PIKO_FRAGMENT_ACTION_BAR);
 
         if (SettingsStatus.hideNavigationButtons){
-            addPreference(
-                    helper.categoryPreference(
-                            str("piko_category_navigation_tabs"),
-                            "",
-                            Constants.PIKO_FRAGMENT_NAV_BTNS
-                    )
-            );
+            addHomeCategory(Constants.PIKO_FRAGMENT_NAV_BTNS);
         }
 
         if (SettingsStatus.developerOptionsSection()){
-            addPreference(
-                    helper.categoryPreference(
-                            str("piko_category_dev_options"),
-                            "",
-                            Constants.PIKO_FRAGMENT_DEV_OPTIONS
-                    )
-            );
+            addHomeCategory(Constants.PIKO_FRAGMENT_DEV_OPTIONS);
         }
 
-        addPreference(
-                helper.categoryPreference(
-                        str("piko_category_about"),
-                        "",
-                        Constants.PIKO_FRAGMENT_ABOUT
-                )
-        );
+        addHomeCategory(Constants.PIKO_FRAGMENT_ABOUT);
 
     }
-
-    //end
 }

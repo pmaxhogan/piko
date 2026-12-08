@@ -10,8 +10,11 @@ package app.morphe.extension.instagram.patches.download;
 import static app.morphe.extension.instagram.utils.IgStr.str;
 
 import android.app.Dialog;
+import android.app.Activity;
 import android.content.Context;
+import android.content.ContextWrapper;
 import android.content.DialogInterface;
+import android.graphics.Color;
 import android.util.TypedValue;
 import android.view.View;
 import android.view.ViewGroup;
@@ -19,21 +22,32 @@ import android.view.ViewParent;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 
+import java.io.InputStream;
 import java.lang.reflect.Field;
 import java.time.ZoneId;
 import java.util.List;
+import java.util.Locale;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.TreeSet;
 
 import app.morphe.extension.instagram.constants.Constants;
+import app.morphe.extension.instagram.constants.PostType;
 import app.morphe.extension.instagram.constants.UI;
 import app.morphe.extension.instagram.settings.Settings;
 import app.morphe.extension.instagram.utils.Pref;
+import app.morphe.extension.instagram.utils.MediaUrls;
 import app.morphe.extension.crimera.sharedPreference.SharedPref;
 import app.morphe.extension.instagram.settings.SettingsStatus;
 import app.morphe.extension.instagram.entity.Entity;
 import app.morphe.extension.instagram.entity.MediaData;
 import app.morphe.extension.instagram.entity.UserData;
 import app.morphe.extension.instagram.entity.VideoData;
+import app.morphe.extension.instagram.entity.VideoResolution;
+import app.morphe.extension.instagram.entity.VideoVariant;
+import app.morphe.extension.instagram.entity.ImageResolution;
 import app.morphe.extension.instagram.entity.InstagramDialogBox;
 import app.morphe.extension.instagram.entity.AudioMediaInterface;
 import app.morphe.extension.instagram.entity.MediaInterface;
@@ -44,10 +58,9 @@ import app.morphe.extension.shared.Utils;
 import app.morphe.extension.instagram.settings.ActivityHook;
 import app.morphe.extension.instagram.patches.Links;
 import app.morphe.extension.crimera.ObjectBrowser;
-import app.morphe.extension.crimera.downloader.MediaDownloader;
-import app.morphe.extension.crimera.downloader.DownloadMetadata;
-import app.morphe.extension.crimera.downloader.DownloadRequest;
-import app.morphe.extension.crimera.downloader.MediaType;
+import app.morphe.extension.crimera.legacydownloader.DownloadMetadata;
+import app.morphe.extension.crimera.legacydownloader.DownloadRequest;
+import app.morphe.extension.crimera.legacydownloader.MediaType;
 import app.morphe.extension.crimera.PikoUtils;
 
 import com.instagram.common.session.UserSession;
@@ -59,27 +72,36 @@ public class DownloadUtils {
         return SPLIT_BY_USERNAME ? username : null;
     }
 
+    private static List<? extends MediaInterface> menuResolutions(MediaData media, MediaType type) {
+        try {
+            return type == MediaType.VIDEO ? DownloadSources.videoResolutions(media) : ImageResolution.group(media.getImageVariants());
+        } catch (Exception | LinkageError e) {
+            Logger.printException(() -> "Could not read download resolutions for " + type, e);
+            return Collections.emptyList();
+        }
+    }
+
     private static void buildVariantDialogBox(
             Context context,
             MediaData mediaInfo,
             int position,
-            MediaType mediaType
+            int filenameIndex,
+            String title,
+            List<? extends MediaInterface> variantList,
+            DialogInterface.OnDismissListener onDismiss
     ) throws Exception {
         MediaData currentMediaData = mediaInfo.getMediaAt(position);
         String username = mediaInfo.getUserData().getUsername();
-        List<MediaInterface> variantList;
-        String title = "";
-        if(mediaType.equals(MediaType.VIDEO)){
-            title = str("piko_video_variants");
-            variantList = currentMediaData.getVideoVariants();
-        }else{
-            title = str("piko_image_variants");
-            variantList = currentMediaData.getImageVariants();
-        }
 
         InstagramDialogBox dialog = new InstagramDialogBox(context);
         ArrayList<String> options = new ArrayList<>();
-        variantList.forEach(item -> options.add(item.getVariantTag()));
+        for (MediaInterface item : variantList) {
+            String label = item.getLabel();
+            if (item instanceof VideoResolution) {
+                label = item.shortSide() > 0 ? label : str("piko_unknown");
+            }
+            options.add(label);
+        }
         CharSequence[] items = options.toArray(new CharSequence[0]);
 
         dialog.addDialogMenuItems(items, new DialogInterface.OnClickListener() {
@@ -94,11 +116,12 @@ public class DownloadUtils {
                             mediaInfo,
                             currentMediaData,
                             position,
+                            filenameIndex,
                             data.getMediaType(),
-                            data.getUrl(),
                             subFolder,
                             fileName,
-                            data.getVariantTag()
+                            data,
+                            System.currentTimeMillis()
                     );
                     enqueueDownload(context, request);
                 } catch (Exception e) {
@@ -110,6 +133,7 @@ public class DownloadUtils {
             }
         });
 
+        dialog.setOnDismissListener(onDismiss);
         dialog.setTitle(title);
         dialog.setNegativeButton(str("piko_close"), (d, which) -> d.dismiss());
         dialog.setCancelable(true);
@@ -120,31 +144,38 @@ public class DownloadUtils {
 
     }
 
-    private static void downloadDialogBox(Context context, MediaData mediaInfo, int position) throws Exception {
-        int carouselSize = mediaInfo.getCarouselSize();
+    private static void downloadDialogBox(Context context, MediaData mediaInfo, int position, DownloadMediaGroup group,
+                                          DialogInterface.OnDismissListener onDismiss) throws Exception {
         MediaData currentMediaData = mediaInfo.getMediaAt(position);
-        String username = mediaInfo.getUserData().getUsername();
+        int filenameIndex = group.currentFilenameIndex(position);
         Boolean isCurrentMediaVideo = currentMediaData.isVideo();
         Boolean currentMediaHasAudio = currentMediaData.hasAudio();
+        List<? extends MediaInterface> images = menuResolutions(currentMediaData, MediaType.IMAGE);
+        List<? extends MediaInterface> videos = isCurrentMediaVideo
+                ? menuResolutions(currentMediaData, MediaType.VIDEO) : Collections.emptyList();
 
         InstagramDialogBox dialog = new InstagramDialogBox(context);
 
         ArrayList<String> options = new ArrayList<>();
         options.add(str("piko_download_current_media"));
-        options.add(str("piko_download_as_image"));
+        if (isCurrentMediaVideo) options.add(str("piko_download_as_image"));
         if (currentMediaHasAudio) options.add(str("piko_download_audio"));
         options.add(str("piko_copy_media_link"));
-        options.add(str("piko_image_variants"));
+        if (!images.isEmpty()) options.add(str("piko_image_variants"));
         if (isCurrentMediaVideo) {
-            options.add(str("piko_video_variants"));
+            if (!videos.isEmpty()) options.add(str("piko_video_variants"));
             options.add(str("piko_open_video_externally"));
         } else {
             options.add(str("piko_open_image_externally"));
         }
 
-        if (carouselSize > 1) options.add(str("piko_download_all"));
+        if (group.size() > 1) {
+            options.add(str("piko_select_media_download"));
+            options.add(str("piko_download_all"));
+        }
 
         CharSequence[] items = options.toArray(new CharSequence[0]);
+        boolean[] childDialogShown = {false};
 
         dialog.addDialogMenuItems(items, new DialogInterface.OnClickListener() {
             @Override
@@ -154,29 +185,35 @@ public class DownloadUtils {
                     String selectedOption = options.get(which);
 
                     if (selectedOption.equals(str("piko_download_current_media"))) {
-                        downloadMedia(context, mediaInfo, position, MediaType.ANY);
+                        downloadMedia(context, mediaInfo, position, filenameIndex, MediaType.ANY);
 
                     } else if (selectedOption.equals(str("piko_download_as_image"))) {
-                        downloadMedia(context, mediaInfo, position, MediaType.IMAGE);
+                        downloadMedia(context, mediaInfo, position, filenameIndex, MediaType.IMAGE);
 
                     } else if (selectedOption.equals(str("piko_copy_media_link"))) {
-                        Utils.setClipboard(currentMediaData.getMediaLink());
+                        Utils.setClipboard(MediaUrls.forViewing(currentMediaData.getMediaLink()));
                         Utils.showToastShort(str("piko_copied_media_link"));
 
                     } else if (selectedOption.equals(str("piko_open_video_externally")) || selectedOption.equals(str("piko_open_image_externally"))) {
                         ActivityHook.handleUrlIntent(isCurrentMediaVideo, currentMediaData.getMediaLink());
 
+                    } else if (selectedOption.equals(str("piko_select_media_download"))) {
+                        DownloadSelectionSheet.show(context, group, onDismiss);
+                        childDialogShown[0] = true;
+
                     } else if (selectedOption.equals(str("piko_download_all"))) {
-                        downloadMedia(context, mediaInfo, -1, MediaType.ANY);
+                        downloadAllMedia(context, group);
 
                     } else if (selectedOption.equals(str("piko_download_audio"))) {
                         downloadMedia(context, mediaInfo, position, MediaType.AUDIO);
 
                     } else if (selectedOption.equals(str("piko_video_variants"))) {
-                        buildVariantDialogBox(context, mediaInfo, position, MediaType.VIDEO);
+                        buildVariantDialogBox(context, mediaInfo, position, filenameIndex, selectedOption, videos, onDismiss);
+                        childDialogShown[0] = true;
 
                     } else if (selectedOption.equals(str("piko_image_variants"))) {
-                        buildVariantDialogBox(context, mediaInfo, position, MediaType.IMAGE);
+                        buildVariantDialogBox(context, mediaInfo, position, filenameIndex, selectedOption, images, onDismiss);
+                        childDialogShown[0] = true;
 
                     }
                 } catch (Exception e) {
@@ -188,6 +225,10 @@ public class DownloadUtils {
         });
 
 
+        // A replacement dialog owns the dismissal until the user finishes there.
+        dialog.setOnDismissListener(d -> {
+            if (!childDialogShown[0] && onDismiss != null) onDismiss.onDismiss(d);
+        });
         dialog.setTitle(str("piko_download_options"));
         dialog.setNegativeButton(str("piko_close"), (d, which) -> d.dismiss());
         dialog.setCancelable(true);
@@ -200,97 +241,212 @@ public class DownloadUtils {
 
     public static void downloadPost(Context context,  UserSession userSession, Object mediaObject, int position) {
         try {
-            boolean ENABLE_DIRECT_DOWNLOAD = Pref.enableDirectDownload() && SettingsStatus.downloadMedia;
             position = position < 1 ? 0 : position;
             MediaData mediaInfo = new MediaData(mediaObject, userSession);
-            if (ENABLE_DIRECT_DOWNLOAD) {
+            if (directDownloadEnabled()) {
                 downloadMedia(context, mediaInfo, position, MediaType.ANY);
             } else {
-                downloadDialogBox(context, mediaInfo, position);
+                downloadDialogBox(context, mediaInfo, position, DownloadMediaGroup.carousel(mediaInfo), null);
             }
 
         } catch (Exception e) {
             PikoUtils.logger(e);
             Logger.printException(() -> "Error at downloadPost", e);
+            Utils.showToastShort(str("piko_download_failed_media"));
         }
     }
 
-    // Position is set to -1 if we want to download all medias from the media info object.
-    public static void downloadMedia(Context context, MediaData mediaInfo, int position, MediaType mediaType) throws Exception {
-        if(!Utils.isNetworkConnected()){
-            Utils.showToastShort(str("piko_no_internet"));
-            return;
+    static boolean directDownloadEnabled() {
+        return SettingsStatus.downloadMedia && Pref.enableDirectDownload();
+    }
+
+    static void bindDownloadLongClick(View button, View.OnLongClickListener listener) {
+        if (directDownloadEnabled()) {
+            button.setOnLongClickListener(listener);
+        } else {
+            button.setOnLongClickListener(null);
+            // Clearing the listener alone leaves a reused View long-clickable.
+            button.setLongClickable(false);
         }
-        MediaDownloader downloader = new MediaDownloader(context);
+    }
+
+    static boolean onPostDownloadLongClick(Context context, UserSession session, Object mediaObject, int position) {
+        try {
+            MediaData post = new MediaData(mediaObject, session);
+            downloadAllOrShowOptions(context, post, Math.max(0, position), DownloadMediaGroup.carousel(post));
+        } catch (Exception e) {
+            Logger.printException(() -> "Error on download button long press", e);
+            Utils.showToastShort(str("piko_download_failed_media"));
+        }
+        return true;
+    }
+
+    public static void showDownloadOptions(Context context, UserSession userSession, Object mediaObject, int position) {
+        showDownloadOptions(context, userSession, mediaObject, position, null);
+    }
+
+    public static void showDownloadOptions(Context context, UserSession userSession, Object mediaObject, int position,
+                                           DialogInterface.OnDismissListener onDismiss) {
+        try {
+            MediaData media = new MediaData(mediaObject, userSession);
+            downloadDialogBox(context, media, Math.max(0, position), DownloadMediaGroup.carousel(media), onDismiss);
+        } catch (Exception e) {
+            Logger.printException(() -> "Could not show download options", e);
+            Utils.showToastShort(str("piko_download_failed_media"));
+            if (onDismiss != null) onDismiss.onDismiss(null);
+        }
+    }
+
+    public static void showStoryDownloadOptions(Context context, UserSession session, Object media, Object reel,
+                                                DialogInterface.OnDismissListener onDismiss) {
+        try {
+            MediaData current = new MediaData(media, session);
+            downloadDialogBox(context, current, 0, DownloadMediaGroup.stories(current, reel, session), onDismiss);
+        } catch (Exception e) {
+            Logger.printException(() -> "Could not show story download options", e);
+            Utils.showToastShort(str("piko_download_failed_media"));
+            if (onDismiss != null) onDismiss.onDismiss(null);
+        }
+    }
+
+    private static void downloadAllMedia(Context context, DownloadMediaGroup group) throws Exception {
+        int total = group.size();
+        List<Integer> indexes = new ArrayList<>(total);
+        for (int index = 0; index < total; index++) indexes.add(index);
+        downloadSelectedMedia(context, group, indexes);
+    }
+
+    private static void downloadAllOrShowOptions(Context context, MediaData current, int position, DownloadMediaGroup group) throws Exception {
+        if (group.size() > 1) {
+            downloadAllMedia(context, group);
+        } else {
+            downloadDialogBox(context, current, position, group, null);
+        }
+    }
+
+    static void downloadSelectedMedia(Context context, DownloadMediaGroup group, List<Integer> indexes) throws Exception {
+        if (indexes.isEmpty()) return;
+        int total = group.size();
+        String username = group.username();
+        String subFolder = getSubfolderName(username);
+        List<DownloadRequest> requests = new ArrayList<>(indexes.size());
+        long downloadTimestampMillis = System.currentTimeMillis();
+        for (int index : new TreeSet<>(indexes)) {
+            if (index < 0 || index >= total) throw new IllegalArgumentException("Invalid media index");
+            MediaData child = group.itemAt(index);
+            MediaData root = group.carouselParent == null ? child : group.carouselParent;
+            requests.add(buildMediaRequest(root, child, group.carouselParent == null ? 0 : index, index, MediaType.ANY,
+                    subFolder, username + "_" + child.getDownloadFilename(MediaType.ANY), null, downloadTimestampMillis));
+        }
+        InstagramDownloadBatch.enqueue(context, requests);
+    }
+
+    public static void downloadMedia(Context context, MediaData mediaInfo, int position, MediaType mediaType) throws Exception {
+        downloadMedia(context, mediaInfo, position, position, mediaType);
+    }
+
+    private static void downloadMedia(Context context, MediaData mediaInfo, int position, int filenameIndex,
+                                      MediaType mediaType) throws Exception {
         String username = mediaInfo.getUserData().getUsername();
         String subFolder = getSubfolderName(username);
 
+        MediaData mediaData = mediaInfo.getMediaAt(position);
         if (mediaType.equals(MediaType.AUDIO)) {
-            AudioMediaInterface audioMedia = mediaInfo.getMediaAt(position).getAudioMedia();
+            AudioMediaInterface audioMedia = mediaData.getAudioMedia();
             String audioUrl = audioMedia.getAudioUrl();
-            String fileName = audioMedia.getDownloadName() + ".mp3";
-            downloader.enqueue(new DownloadRequest(audioUrl, Constants.DEFAULT_AUDIO_FOLDER, fileName));
+            String fileName = DownloadFileNameFormatter.safeFilename(audioMedia.getDownloadName(), ".m4a");
+            DownloadRequest request = createDownloadRequest(audioUrl, Constants.DEFAULT_AUDIO_FOLDER, fileName);
+            request.readDashIndexes = mediaData.getDashIndexReader(audioUrl);
+            audioMedia.prepareDownload(request);
+            enqueueDownload(context, request);
 
-        } else if (position != -1) {
-            MediaData mediaData = mediaInfo.getMediaAt(position);
-            String mediaUrl;
-            if (mediaType.equals(MediaType.IMAGE)) {
-                mediaUrl = mediaData.getImageLink();
-            } else {
-                mediaUrl = mediaData.getMediaLink();
-            }
+        } else {
             String fileName = username + "_" + mediaData.getDownloadFilename(mediaType);
-            downloader.enqueue(buildMediaRequest(
+            DownloadRequest request = buildMediaRequest(
                     mediaInfo,
                     mediaData,
                     position,
+                    filenameIndex,
                     mediaType,
-                    mediaUrl,
                     subFolder,
                     fileName,
-                    null
-            ));
-
-        } else if (position == -1) {
-            int carouselSize = mediaInfo.getCarouselSize();
-
-            for (int index = 0; index < carouselSize; index++) {
-                MediaData currentMediaData = mediaInfo.getMediaAt(index);
-                String fileName = username + "_"
-                        + currentMediaData.getDownloadFilename(MediaType.ANY);
-                String mediaUrl = currentMediaData.getMediaLink();
-                downloader.enqueue(buildMediaRequest(
-                        mediaInfo,
-                        currentMediaData,
-                        index,
-                        MediaType.ANY,
-                        mediaUrl,
-                        subFolder,
-                        fileName,
-                        null
-                ));
+                    null,
+                    System.currentTimeMillis()
+            );
+            if (mediaType == MediaType.IMAGE && mediaData.isVideo()) {
+                request.readDashIndexes = mediaData.getDashIndexReader();
+                request.firstFrameVideo = () -> openCachedCoverVideo(mediaData, request);
             }
-        } else {
-            Utils.showToastShort("There is nothing to download");
+            enqueueDownload(context, request);
         }
+    }
 
+    private static InputStream openCachedCoverVideo(MediaData media, DownloadRequest request) throws Exception {
+        if (!media.isFirstFrameCover()) return null;
+        MediaInterface cover = media.getBestImage();
+        if (cover == null) return null;
+        long coverPixels = (long) cover.getWidth() * cover.getHeight();
+        if (coverPixels <= 0) return null;
+        request.firstFrameMinPixels = coverPixels;
+
+        List<VideoVariant> variants = new ArrayList<>();
+        List<VideoData> progressive = media.getVideoVariants();
+        if (progressive != null) variants.addAll(progressive);
+        variants.addAll(media.getDashVideos());
+        long threshold = (long) (coverPixels * (1 + MediaData.ROUNDING_TOLERANCE));
+        Set<String> seen = new HashSet<>();
+        for (VideoResolution resolution : VideoResolution.group(variants)) {
+            for (VideoVariant candidate : resolution.getCandidates()) {
+                Integer width = candidate.getWidth(), height = candidate.getHeight();
+                if (width == null || height == null || (long) width * height <= threshold) continue;
+                String url = candidate.getUrl();
+                if (!seen.add(url)) continue;
+                InputStream video = InstagramVideoCache.openTrack(url, request.dashIndex(url));
+                if (video != null) return video;
+            }
+        }
+        return null;
     }
 
     private static DownloadRequest buildMediaRequest(
             MediaData rootMediaData,
             MediaData childMediaData,
-            int carouselIndex,
+            int postPosition,
+            int filenameIndex,
             MediaType mediaType,
-            String mediaUrl,
             String subFolder,
             String fallbackFileName,
-            String variantTag
+            MediaInterface variant,
+            long downloadTimestampMillis
     ) throws Exception {
         boolean isVideo = mediaType.equals(MediaType.VIDEO)
                 || (mediaType.equals(MediaType.ANY) && childMediaData.isVideo());
         String fileName = fallbackFileName;
+        String variantTag = variant == null ? null : variant.getVariantTag();
+        if (isVideo && variant == null) {
+            List<VideoResolution> resolutions = DownloadSources.videoResolutions(childMediaData);
+            if (!resolutions.isEmpty()) variant = resolutions.get(0);
+        }
+        String mediaUrl = variant != null ? variant.getUrl()
+                : mediaType == MediaType.IMAGE ? childMediaData.getImageLink() : childMediaData.getMediaLink();
 
+        boolean embedMetadata = isVideo && Pref.embedDownloadMetadata();
+        String caption = null;
         try {
+            String template = Pref.downloadFileNameTemplate();
+            if (embedMetadata || template.contains(DownloadFileNameFormatter.Token.CAPTION.placeholder())) {
+                try {
+                    caption = rootMediaData.getDescriptionText();
+                } catch (Exception | LinkageError e) {
+                    Logger.printException(() -> "Could not read download caption", e);
+                }
+            }
+            String postType = null;
+            if (template.contains(DownloadFileNameFormatter.Token.POST_TYPE.placeholder())) {
+                PostType kind = rootMediaData.getObject() == childMediaData.getObject()
+                        ? rootMediaData.getPostType() : PostType.CAROUSEL;
+                postType = kind.name().toLowerCase(Locale.ROOT);
+            }
             String username = rootMediaData.getUserData().getUsername();
             Long takenAtSeconds = rootMediaData.getTakenAtSeconds();
             Long uploadTimestampMillis = takenAtSeconds == null
@@ -305,12 +461,15 @@ public class DownloadUtils {
                             childMediaData.getMediaPkId(),
                             rootMediaData.getShortcode(),
                             uploadTimestampMillis,
+                            downloadTimestampMillis,
                             isVideo ? "video" : "image",
-                            carouselIndex,
+                            postType,
+                            caption,
+                            filenameIndex,
                             variantSuffix
                     );
             fileName = DownloadFileNameFormatter.format(
-                    Pref.downloadFileNameTemplate(),
+                    template,
                     fileNameValues,
                     isVideo ? ".mp4" : ".jpg",
                     ZoneId.systemDefault()
@@ -323,8 +482,31 @@ public class DownloadUtils {
             );
         }
 
-        DownloadRequest request = new DownloadRequest(mediaUrl, subFolder, fileName);
-        if (!isVideo || !Pref.embedDownloadMetadata()) {
+        DownloadRequest request = createDownloadRequest(mediaUrl, subFolder, fileName);
+        if (isVideo) {
+            request.audioUrl = variant == null ? null : variant.getAudioUrl();
+            request.readDashIndexes = childMediaData.getDashIndexReader();
+            request.audioToAacLc = Pref.dashAudioAacLc();
+            DownloadSources.addVideoSources(request, childMediaData, variant);
+        } else if (variant instanceof ImageResolution) {
+            List<String> urls = ((ImageResolution) variant).getCandidateUrls();
+            for (int i = 1; i < urls.size(); i++) {
+                request.fallbackSources.add(new DownloadRequest.Source(urls.get(i), null));
+            }
+            request.sameResolutionFallbacks = request.fallbackSources.size();
+        }
+        MediaInterface originalImage = null;
+        if (!isVideo && variant == null && mediaType == MediaType.IMAGE && childMediaData.isVideo()) {
+            originalImage = childMediaData.getBestOriginalImage();
+            if (originalImage != null && !originalImage.getUrl().equals(mediaUrl)) request.fallbackUrl = originalImage.getUrl();
+        }
+        if (!isVideo && variant == null && (mediaType == MediaType.ANY || mediaType == MediaType.IMAGE)) {
+            DownloadSources.addBestImageFallbacks(request, childMediaData);
+        }
+        if (originalImage != null) {
+            DownloadSources.addFinalImageFallbacks(request, childMediaData, originalImage);
+        }
+        if (!embedMetadata) {
             return request;
         }
 
@@ -334,13 +516,13 @@ public class DownloadUtils {
             Long uploadTimestampMillis = takenAtSeconds == null
                     ? null
                     : takenAtSeconds * 1000L;
-            DownloadMetadata metadata = new DownloadMetadata(
-                    rootMediaData.getDescriptionText(),
-                    Links.generatePostLink(rootMediaData, carouselIndex),
+            request.metadata = new DownloadMetadata(
+                    caption,
+                    Links.generatePostLink(rootMediaData, postPosition),
                     username,
                     uploadTimestampMillis
             );
-            return new DownloadRequest(mediaUrl, subFolder, fileName, metadata);
+            return request;
         } catch (Exception | LinkageError metadataException) {
             PikoUtils.logger(metadataException);
             Logger.printException(
@@ -351,9 +533,14 @@ public class DownloadUtils {
         }
     }
 
+    public static void downloadCommentMedia(Context context, MediaData media, String subFolder, String fileName) throws Exception {
+        DownloadRequest request = createDownloadRequest(media.getMediaLink(), subFolder, fileName);
+        if (!media.isVideo()) DownloadSources.addBestImageFallbacks(request, media);
+        enqueueDownload(context, request);
+    }
 
     public static void downloadMediaUrl(Context context, String mediaUrl, String subFolder, String fileName) throws Exception {
-        enqueueDownload(context, new DownloadRequest(mediaUrl, subFolder, fileName));
+        enqueueDownload(context, createDownloadRequest(mediaUrl, subFolder, fileName));
     }
 
     private static final Object FEED_DOWNLOAD_BUTTON_TAG = new Object();
@@ -363,6 +550,10 @@ public class DownloadUtils {
     public static boolean isFeedDownloadButtonEnabled() {
         return Boolean.TRUE.equals(SharedPref.getBooleanPref(Settings.ENABLE_DOWNLOAD))
                 && Boolean.TRUE.equals(SharedPref.getBooleanPref(Settings.FEED_DOWNLOAD_BUTTON));
+    }
+
+    public static String feedDownloadButtonDescription() {
+        return str("piko_download_current_media");
     }
 
     // Placeholders the patch rewrites inside `currentMediaIndex` with the live-index field names.
@@ -394,6 +585,8 @@ public class DownloadUtils {
             }
             button.setOnClickListener(
                     v -> downloadPost(context, userSession, media, currentMediaIndex(mediaState)));
+            bindDownloadLongClick(button,
+                    v -> onPostDownloadLongClick(context, userSession, media, currentMediaIndex(mediaState)));
         } catch (Exception e) {
             Logger.printException(() -> "addFeedDownloadButton failure", e);
         }
@@ -440,6 +633,7 @@ public class DownloadUtils {
     private static ImageView createFeedDownloadButton(Context context, View saveButton, ViewGroup buttonGroup) {
         ImageView button = new ImageView(context);
         button.setTag(FEED_DOWNLOAD_BUTTON_TAG);
+        button.setContentDescription(feedDownloadButtonDescription());
         button.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
         applyFeedDownloadIcon(button, context);
         button.setPadding(
@@ -482,13 +676,122 @@ public class DownloadUtils {
         }
     }
 
-    private static void enqueueDownload(Context context, DownloadRequest request) {
-        if(!Utils.isNetworkConnected()){
-            Utils.showToastShort(str("piko_no_internet"));
-            return;
+    private static final Object STORY_DOWNLOAD_BUTTON_TAG = new Object();
+
+    public static void addStoryDownloadButton(View buttonsContainer, Object media, UserSession userSession, Object reel) {
+        try {
+            if (!(buttonsContainer instanceof ViewGroup)) return;
+            ViewGroup row = (ViewGroup) buttonsContainer;
+            ImageView button = row.findViewWithTag(STORY_DOWNLOAD_BUTTON_TAG);
+            if (media == null || !SettingsStatus.storyDownloadButton || !Pref.enableDownload()
+                    || !SharedPref.getBooleanPref(Settings.STORY_DOWNLOAD_BUTTON) || isOwnStory(media, userSession)) {
+                if (button != null) row.removeView(button);
+                return;
+            }
+
+            if (button == null) {
+                button = createStoryDownloadButton(row);
+                if (button == null) return;
+            }
+            // Reset before the native binder applies any story-specific tint.
+            button.getDrawable().setTint(Color.WHITE);
+            button.setOnClickListener(v -> downloadStory(v, userSession, media, reel, false));
+            bindDownloadLongClick(button, v -> {
+                downloadStory(v, userSession, media, reel, true);
+                return true;
+            });
+        } catch (Exception e) {
+            Logger.printException(() -> "addStoryDownloadButton failure", e);
         }
-        MediaDownloader downloader = new MediaDownloader(context);
-        downloader.enqueue(request);
+    }
+
+    private static boolean isOwnStory(Object media, UserSession userSession) {
+        if (userSession == null) return false;
+        try {
+            String viewerId = userSession.getUserId();
+            if (viewerId == null || viewerId.isEmpty()) return false;
+            UserData owner = new MediaData(media, userSession).getUserData();
+            return owner != null && viewerId.equals(owner.getUserId());
+        } catch (Exception e) {
+            Logger.printException(() -> "Could not determine story ownership", e);
+            return false;
+        }
+    }
+
+    private static ImageView createStoryDownloadButton(ViewGroup row) {
+        Context context = row.getContext();
+        int likeId = ResourceUtils.getIdentifier(context, ResourceType.ID, "toolbar_like_container");
+        View model = likeId == 0 ? null : row.findViewById(likeId);
+        if (model == null || model.getParent() != row) {
+            model = row.getChildCount() == 0 ? null : row.getChildAt(0);
+        }
+        if (model == null) return null;
+        int drawableId = ResourceUtils.getIdentifier(context, ResourceType.DRAWABLE, UI.DRAWABLE_DOWNLOAD_ICON);
+        if (drawableId == 0) return null;
+
+        ImageView button = new ImageView(context);
+        button.setTag(STORY_DOWNLOAD_BUTTON_TAG);
+        button.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        button.setImageDrawable(context.getDrawable(drawableId).mutate());
+        button.setContentDescription(str("piko_download_current_media"));
+        button.setPadding(model.getPaddingLeft(), model.getPaddingTop(), model.getPaddingRight(), model.getPaddingBottom());
+        row.addView(button, row.indexOfChild(model), cloneLayoutParams(model));
+        return button;
+    }
+
+    private static void downloadStory(View anchor, UserSession userSession, Object media, Object reel, boolean longPress) {
+        try {
+            Activity activity = storyActivity(anchor);
+            MediaData current = new MediaData(media, userSession);
+            if (!longPress && directDownloadEnabled()) {
+                String template = Pref.downloadFileNameTemplate();
+                int filenameIndex = template != null && template.contains(DownloadFileNameFormatter.Token.CAROUSEL_INDEX.placeholder())
+                        ? DownloadMediaGroup.stories(current, reel, userSession).currentFilenameIndex(0)
+                        : 0;
+                downloadMedia(activity, current, 0, filenameIndex, MediaType.ANY);
+                return;
+            }
+            DownloadMediaGroup group = DownloadMediaGroup.stories(current, reel, userSession);
+            if (longPress) {
+                downloadAllOrShowOptions(activity, current, 0, group);
+            } else {
+                downloadDialogBox(activity, current, 0, group, null);
+            }
+        } catch (Exception e) {
+            Logger.printException(() -> "Error at story download", e);
+            Utils.showToastShort(str("piko_download_failed_media"));
+        }
+    }
+
+    // The toolbar uses an application context wrapper; its ancestors carry the hosting Activity.
+    private static Activity storyActivity(View view) {
+        for (View current = view; current != null; ) {
+            Context context = current.getContext();
+            while (context instanceof ContextWrapper) {
+                if (context instanceof Activity) return (Activity) context;
+                Context base = ((ContextWrapper) context).getBaseContext();
+                if (base == context) break;
+                context = base;
+            }
+            ViewParent parent = current.getParent();
+            current = parent instanceof View ? (View) parent : null;
+        }
+        throw new IllegalStateException("No activity found above the story download button");
+    }
+
+    private static DownloadRequest createDownloadRequest(String url, String subFolder, String fileName) {
+        DownloadRequest request = new DownloadRequest(url, subFolder, fileName);
+        String policy = SharedPref.getStringPref(Settings.DOWNLOAD_CONFLICT_POLICY);
+        if ("skip".equals(policy)) {
+            request.conflictPolicy = DownloadRequest.ConflictPolicy.SKIP;
+        } else if ("overwrite".equals(policy)) {
+            request.conflictPolicy = DownloadRequest.ConflictPolicy.OVERWRITE;
+        }
+        return request;
+    }
+
+    private static void enqueueDownload(Context context, DownloadRequest request) {
+        InstagramDownloadBatch.enqueue(context, Collections.singletonList(request));
     }
 
     public static void externalDownloader(Object mediaObject, int currentMediaIndex){

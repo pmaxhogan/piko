@@ -8,19 +8,20 @@ package app.crimera.patches.instagram.entity.reelResponseItem
 
 import app.crimera.patches.instagram.utils.Constants
 import app.morphe.patcher.Fingerprint
+import app.morphe.patcher.InstructionLocation.MatchAfterImmediately
+import app.morphe.patcher.methodCall
+import app.morphe.patcher.literal
 
 internal const val EXTENSION_CLASS_DESCRIPTOR = "${Constants.ENTITY_CLASS}/ReelResponseItem;"
 
-internal object ReelResponseItemFingerprint : Fingerprint(
-    definingClass = "ReelResponseItem;",
-)
-
-internal object ReelResponseItemIntfMapperFingerprint : Fingerprint(
-    returnType = "Ljava/util/Map;",
-    strings = listOf("strong_id__", "media_count"),
-    custom = { methodDef, _ ->
-        methodDef.parameters.size == 2 && methodDef.parameters[1].type.endsWith("ReelResponseItemIntf;")
-    },
+internal object ReelMediaCountFingerprint : Fingerprint(
+    definingClass = "Lcom/instagram/model/reels/ImmutablePandoReelResponseItem;",
+    returnType = "Ljava/lang/Integer;",
+    parameters = emptyList(),
+    filters = listOf(
+        literal("media_count".hashCode().toLong()),
+        methodCall(name = "getOptionalIntValueByHashCode", location = MatchAfterImmediately()),
+    ),
 )
 
 internal object ReelTypeEnumInitFingerprint : Fingerprint(

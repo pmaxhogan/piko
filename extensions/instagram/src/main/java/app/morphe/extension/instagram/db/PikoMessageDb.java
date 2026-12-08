@@ -310,10 +310,10 @@ public class PikoMessageDb extends SQLiteOpenHelper {
         db.delete(TABLE, "message_id = ?", new String[]{secondaryId});
     }
 
-    /** Overwrite stored content with a media url when the stored value isn't already an http link.
-     *  A media DM is often captured first (MQTT real-time) before its CDN url is resolved, so the
-     *  row lands with a caption or empty placeholder; a later pass (REST thread-history) that finds
-     *  the url must be able to replace that so the item stays tappable / downloadable. */
+    /**
+     * A live MQTT capture may contain only a caption or placeholder until REST history supplies
+     * the media URL. The prefix check preserves any stored content starting with {@code http}.
+     */
     private void upgradeContentToUrl(SQLiteDatabase db, String messageId, String url) {
         ContentValues cv = new ContentValues();
         cv.put("content", url);
@@ -322,8 +322,7 @@ public class PikoMessageDb extends SQLiteOpenHelper {
             new String[]{messageId});
     }
 
-    /** Update a single column on the existing row only when the new value is non-empty AND
-     *  the stored value is currently null/empty. Preserves is_deleted, timestamp, etc. */
+    /** Later captures can fill missing fields, including a message type initially stored as {@code unknown}. */
     private void fillIfEmpty(SQLiteDatabase db, String messageId, String column, String value) {
         if (value == null || value.isEmpty()) return;
         ContentValues cv = new ContentValues();
@@ -408,7 +407,7 @@ public class PikoMessageDb extends SQLiteOpenHelper {
         if (username != null && !username.isEmpty()) return username;
         if (senderId == null || senderId.isEmpty()) return null;
         String directoryUsername = getUsername(senderId);
-        return directoryUsername != null ? directoryUsername : senderId;
+        return directoryUsername;
     }
 
     /** Returns the stored message type, or null when it is unknown. */
@@ -426,6 +425,16 @@ public class PikoMessageDb extends SQLiteOpenHelper {
     public String getSenderId(String messageId) {
         if (messageId == null) return null;
         Cursor c = getReadableDatabase().query(TABLE, new String[]{"sender_id"},
+                "message_id = ?", new String[]{messageId}, null, null, null);
+        String r = c.moveToFirst() ? c.getString(0) : null;
+        c.close();
+        return (r != null && !r.isEmpty()) ? r : null;
+    }
+
+    /** thread_id stored for a message, or null. */
+    public String getThreadId(String messageId) {
+        if (messageId == null) return null;
+        Cursor c = getReadableDatabase().query(TABLE, new String[]{"thread_id"},
                 "message_id = ?", new String[]{messageId}, null, null, null);
         String r = c.moveToFirst() ? c.getString(0) : null;
         c.close();
@@ -460,9 +469,8 @@ public class PikoMessageDb extends SQLiteOpenHelper {
         " AND (COALESCE(content, '') <> '' OR COALESCE(sender_id, '') <> ''"
             + " OR COALESCE(sender_username, '') <> '')";
 
-    // Returns [messageId, threadId, senderUsername, content, messageType, timestamp, senderId]
-    public List<String[]> getDeletedMessages() {
-        List<String[]> result = new ArrayList<>();
+    public List<DeletedMessage> getDeletedMessages() {
+        List<DeletedMessage> result = new ArrayList<>();
         SQLiteDatabase db = getReadableDatabase();
         // Load the whole sender_id -> username directory once instead of letting each row
         // that lacks a stored username fall back to its own query - this list can grow to
@@ -470,7 +478,7 @@ public class PikoMessageDb extends SQLiteOpenHelper {
         java.util.Map<String, String> directory = loadUsernameDirectory(db);
         Cursor c = db.query(TABLE, null, "is_deleted = 1" + HAS_CONTENT, null, null, null, "timestamp DESC");
         while (c.moveToNext()) {
-            result.add(rowToStringArray(c, directory));
+            result.add(new DeletedMessage(c, directory));
         }
         c.close();
         return result;
@@ -486,26 +494,28 @@ public class PikoMessageDb extends SQLiteOpenHelper {
         return directory;
     }
 
-    private String[] rowToStringArray(Cursor c, java.util.Map<String, String> directory) {
-        String senderId = c.getString(c.getColumnIndexOrThrow("sender_id"));
-        return new String[]{
-            c.getString(c.getColumnIndexOrThrow("message_id")),
-            c.getString(c.getColumnIndexOrThrow("thread_id")),
-            resolveUsername(c.getString(c.getColumnIndexOrThrow("sender_username")), senderId, directory),
-            c.getString(c.getColumnIndexOrThrow("content")),
-            c.getString(c.getColumnIndexOrThrow("message_type")),
-            String.valueOf(c.getLong(c.getColumnIndexOrThrow("timestamp"))),
-            senderId
-        };
+    public static final class DeletedMessage {
+        public final String messageId;
+        public final String threadId;
+        public final String senderUsername;
+        public final String content;
+        public final String messageType;
+        public final String timestamp;
+        public final String senderId;
+
+        private DeletedMessage(Cursor cursor, java.util.Map<String, String> directory) {
+            senderId = cursor.getString(cursor.getColumnIndexOrThrow("sender_id"));
+            messageId = cursor.getString(cursor.getColumnIndexOrThrow("message_id"));
+            threadId = cursor.getString(cursor.getColumnIndexOrThrow("thread_id"));
+            senderUsername = resolveUsername(cursor.getString(cursor.getColumnIndexOrThrow("sender_username")),
+                    senderId, directory);
+            content = cursor.getString(cursor.getColumnIndexOrThrow("content"));
+            messageType = cursor.getString(cursor.getColumnIndexOrThrow("message_type"));
+            timestamp = String.valueOf(cursor.getLong(cursor.getColumnIndexOrThrow("timestamp")));
+        }
     }
 
-    /**
-     * The display username for a row: the stored sender_username if present, otherwise the
-     * sender_id → username directory (populated from thread loads / 1:1 chats). Returns the
-     * stored value (possibly empty) when the directory has no entry, so the caller's existing
-     * numeric-id fallback still applies for a sender we have never seen named.
-     */
-    private String resolveUsername(String storedUsername, String senderId, java.util.Map<String, String> directory) {
+    private static String resolveUsername(String storedUsername, String senderId, java.util.Map<String, String> directory) {
         if (storedUsername != null && !storedUsername.isEmpty()) return storedUsername;
         if (senderId != null && !senderId.isEmpty()) {
             String dir = directory.get(senderId);

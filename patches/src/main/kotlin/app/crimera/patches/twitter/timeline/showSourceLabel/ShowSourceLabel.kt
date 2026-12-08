@@ -13,9 +13,9 @@ import app.crimera.patches.twitter.utils.Constants.PREF_DESCRIPTOR
 import app.crimera.patches.twitter.utils.enableSettings
 import app.crimera.utils.extractDescriptors
 import app.morphe.patcher.Fingerprint
-import app.morphe.patcher.extensions.InstructionExtensions.addInstructionsWithLabels
+import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.extensions.InstructionExtensions.instructions
-import app.morphe.patcher.patch.bytecodePatch
+import app.morphe.patcher.patch.patch
 import app.morphe.patcher.string
 import app.morphe.patcher.util.smali.ExternalLabel
 import com.android.tools.smali.dexlib2.Opcode
@@ -32,11 +32,12 @@ private object SourceLabelFingerprint : Fingerprint(
 
 @Suppress("unused")
 val showSourceLabel =
-    bytecodePatch(
+    patch(
         name = "Show post source label",
         description = "Source label will be shown only on public posts",
     ) {
         compatibleWith(COMPATIBILITY_X)
+        category("Old patches")
         dependsOn(settingsPatch)
 
         execute {
@@ -56,7 +57,7 @@ val showSourceLabel =
                 val const4Reg = const4Ins.registerA
 
                 val apiMethod = "$PATCHES_DESCRIPTOR/tweet/TweetInfoAPI;"
-                addInstructionsWithLabels(
+                addInstructions(
                     igetWideIndex,
                     """
                     sget-boolean v$dummyReg1, $PREF_DESCRIPTOR;->SHOW_SRC_LBL:Z

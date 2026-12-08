@@ -12,15 +12,28 @@ import app.crimera.patches.instagram.misc.settings.settingsPatch
 import app.crimera.patches.instagram.utils.Constants.COMPATIBILITY_INSTAGRAM
 import app.crimera.patches.instagram.utils.Constants.PATCHES_DESCRIPTOR
 import app.crimera.patches.instagram.utils.enableSettings
+import app.morphe.patcher.Fingerprint
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
-import app.morphe.patcher.patch.bytecodePatch
+import app.morphe.patcher.patch.patch
+import app.morphe.patcher.string
+
+internal object PopulateStoryTrayFingerprint : Fingerprint(
+    isStatic = true,
+    returnType = "V",
+    parameters = listOf(
+        "L", "L", "L", "L", "Ljava/lang/String;",
+        "Ljava/util/List;", "Ljava/util/List;", "Z", "Z",
+    ),
+    filters = listOf(string("ReelStore.maybeAddNewTrayReelResponseItemIntfs")),
+    custom = { method, _ -> method.parameterTypes.take(4).contains("Lcom/instagram/user/model/User;") },
+)
 
 // Heavily based on @brosssh work.
 // https://github.com/brosssh/instagram-morphe-patches-library/blob/dev/patch-library/src/main/kotlin/app/morphe/library/instagram/patches/FilterStoriesListPatch.kt
 
 @Suppress("unused")
 val filterStoriesPatch =
-    bytecodePatch(
+    patch(
         name = "Filter stories",
         description = "Filter stories to hide based on different categories",
         default = true,
@@ -29,7 +42,7 @@ val filterStoriesPatch =
         dependsOn(settingsPatch, reelResponseItemEntity, userDataEntity)
         execute {
 
-            PopulateStoryTrayFingerprint.matchAll(1..1).single().method.apply {
+            PopulateStoryTrayFingerprint.method.apply {
                 // The JSON parser is shared with profile highlights. Filter only the story tray
                 // after decoding, including cached responses, tail loads and the Following tray.
                 addInstructions(

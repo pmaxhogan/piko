@@ -12,9 +12,9 @@ import app.crimera.patches.twitter.utils.Constants.PREF_DESCRIPTOR
 import app.crimera.patches.twitter.utils.enableSettings
 import app.crimera.utils.extractDescriptors
 import app.morphe.patcher.Fingerprint
-import app.morphe.patcher.extensions.InstructionExtensions.addInstructionsWithLabels
+import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.extensions.InstructionExtensions.instructions
-import app.morphe.patcher.patch.bytecodePatch
+import app.morphe.patcher.patch.patch
 import app.morphe.patcher.util.smali.ExternalLabel
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.iface.instruction.formats.Instruction22c
@@ -29,10 +29,11 @@ private object CommModelFingerprint : Fingerprint(
 
 @Suppress("unused")
 val hideCommunityBadge =
-    bytecodePatch(
+    patch(
         name = "Hide community badges",
     ) {
         compatibleWith(COMPATIBILITY_X)
+        category("Old patches")
         dependsOn(settingsPatch)
 
         execute {
@@ -45,7 +46,7 @@ val hideCommunityBadge =
             val reg = iputObjIns.registerA
             val index = iputObj.location.index
 
-            method.addInstructionsWithLabels(
+            method.addInstructions(
                 index,
                 """
                 sget-boolean v0, $PREF_DESCRIPTOR;->HIDE_COMM_BADGE:Z

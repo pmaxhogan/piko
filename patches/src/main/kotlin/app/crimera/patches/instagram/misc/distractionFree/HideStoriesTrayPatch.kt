@@ -11,21 +11,27 @@ import app.crimera.patches.instagram.utils.Constants.COMPATIBILITY_INSTAGRAM
 import app.crimera.patches.instagram.utils.Constants.PREF_CALL_DESCRIPTOR
 import app.crimera.patches.instagram.utils.enableSettings
 import app.morphe.patcher.Fingerprint
-import app.morphe.patcher.extensions.InstructionExtensions.addInstructionsWithLabels
+import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.extensions.InstructionExtensions.getInstruction
-import app.morphe.patcher.extensions.InstructionExtensions.instructions
-import app.morphe.patcher.patch.bytecodePatch
+import app.morphe.patcher.patch.patch
+import app.morphe.patcher.string
 import app.morphe.patcher.util.smali.ExternalLabel
-import app.morphe.util.registersUsed
-import com.android.tools.smali.dexlib2.Opcode
 
-object MainFeedStoryTrayBinderGroupViewBinderFingerprint : Fingerprint(
-    strings = listOf("MainFeedStoryTrayBinderGroup", "litho_main_feed_stories_tray", "floating_tray_spacer"),
+private object StoryTrayRowsFingerprint : Fingerprint(
+    name = "buildRowViewTypes",
+    returnType = "V",
+    filters = listOf(string("MainFeedStoryTrayBinderGroup.buildRowViewTypes")),
+)
+
+private object FloatingStoryTrayFingerprint : Fingerprint(
+    returnType = "V",
+    parameters = listOf("Landroid/view/View;", "Landroid/view/View;", "Ljava/lang/String;", "I"),
+    filters = listOf(string("floating_tray_overlay_container")),
 )
 
 @Suppress("unused")
 val hideStoriesTrayPatch =
-    bytecodePatch(
+    patch(
         name = "Hide stories tray",
         description = "Hides stories tray from main feed.",
     ) {
@@ -33,30 +39,18 @@ val hideStoriesTrayPatch =
         compatibleWith(COMPATIBILITY_INSTAGRAM)
 
         execute {
-
-            MainFeedStoryTrayBinderGroupViewBinderFingerprint.apply {
-                val strIndex = stringMatches.last().index
-                method.apply {
-                    val iGetObjectInstruction = instructions.last { it.opcode == Opcode.IGET_OBJECT && it.location.index < strIndex }
-                    val iGetObjectIndex = iGetObjectInstruction.location.index
-                    val targetIndex = iGetObjectIndex + 1
-
-                    val storiesTrayViewGroupRegistry = iGetObjectInstruction.registersUsed[0]
-                    val freeRegister = getInstruction(strIndex).registersUsed[0]
-
-                    addInstructionsWithLabels(
-                        targetIndex,
-                        """
-                        $PREF_CALL_DESCRIPTOR->hideStoriesTray()Z
-                        move-result v$freeRegister
-                        if-eqz v$freeRegister, :piko
-                        const v$storiesTrayViewGroupRegistry, 0x0
-                        """.trimIndent(),
-                        ExternalLabel("piko", getInstruction(targetIndex + 1)),
-                    )
-
-                    enableSettings("hideStoriesTray")
-                }
+            listOf(StoryTrayRowsFingerprint.method, FloatingStoryTrayFingerprint.method).forEach { method ->
+                method.addInstructions(
+                    0,
+                    """
+                    $PREF_CALL_DESCRIPTOR->hideStoriesTray()Z
+                    move-result t0
+                    if-eqz t0, :show_tray
+                    return-void
+                    """.trimIndent(),
+                    ExternalLabel("show_tray", method.getInstruction(0)),
+                )
             }
+            enableSettings("hideStoriesTray")
         }
     }

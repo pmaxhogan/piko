@@ -11,9 +11,9 @@ import app.crimera.patches.twitter.utils.Constants.COMPATIBILITY_X
 import app.crimera.patches.twitter.utils.Constants.PREF_DESCRIPTOR
 import app.crimera.patches.twitter.utils.enableSettings
 import app.morphe.patcher.Fingerprint
-import app.morphe.patcher.extensions.InstructionExtensions.addInstructionsWithLabels
+import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.extensions.InstructionExtensions.instructions
-import app.morphe.patcher.patch.bytecodePatch
+import app.morphe.patcher.patch.patch
 import app.morphe.patcher.util.smali.ExternalLabel
 import com.android.tools.smali.dexlib2.Opcode
 
@@ -36,11 +36,12 @@ private object tweetTweetStatViewTextFingerprint : Fingerprint(
 
 @Suppress("unused")
 val hidePostMetrics =
-    bytecodePatch(
+    patch(
         name = "Hide post metrics",
         description = "Hides like, reposts etc counts.",
     ) {
         compatibleWith(COMPATIBILITY_X)
+        category("Old patches")
         dependsOn(settingsPatch)
 
         execute {
@@ -50,7 +51,7 @@ val hidePostMetrics =
             var patch1 = false
             var patch2 = false
             InlineActionViewTextFingerprint.method.apply {
-                addInstructionsWithLabels(
+                addInstructions(
                     0,
                     """
                     $DESCRIPTOR HIDE_INLINE_METRICS:Z
@@ -67,7 +68,7 @@ val hidePostMetrics =
 
                 val ifNezLoc = instructions.first { it.opcode == Opcode.IF_NEZ }.location.index
 
-                addInstructionsWithLabels(
+                addInstructions(
                     ifNezLoc + 1,
                     """
                     $DESCRIPTOR HIDE_DETAILED_METRICS:Z

@@ -12,11 +12,10 @@ import app.crimera.patches.twitter.utils.Constants.CUSTOMISE_DESCRIPTOR
 import app.crimera.patches.twitter.utils.enableSettings
 import app.morphe.patcher.Fingerprint
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
-import app.morphe.patcher.extensions.InstructionExtensions.addInstructionsWithLabels
 import app.morphe.patcher.extensions.InstructionExtensions.getInstruction
 import app.morphe.patcher.extensions.InstructionExtensions.instructions
 import app.morphe.patcher.extensions.InstructionExtensions.removeInstruction
-import app.morphe.patcher.patch.bytecodePatch
+import app.morphe.patcher.patch.patch
 import app.morphe.patcher.util.smali.ExternalLabel
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
@@ -31,10 +30,11 @@ private object CustomiseProfileTabsFingerprint : Fingerprint(
 
 @Suppress("unused")
 val customiseProfileTabsPatch =
-    bytecodePatch(
+    patch(
         name = "Customize profile tabs",
     ) {
         compatibleWith(COMPATIBILITY_X)
+        category("Old patches")
         dependsOn(settingsPatch)
 
         execute {
@@ -69,7 +69,7 @@ val customiseProfileTabsPatch =
                 method.removeInstruction(last_if_eqz)
                 method.removeInstruction(last_if_eqz)
 
-                method.addInstructionsWithLabels(
+                method.addInstructions(
                     last_if_eqz,
                     """
                     if-eqz v$r1, :check2
@@ -82,7 +82,7 @@ val customiseProfileTabsPatch =
             } else { // after 10.43
                 method.removeInstruction(last_if_nez_loc)
 
-                method.addInstructionsWithLabels(
+                method.addInstructions(
                     last_if_nez_loc,
                     """
                     if-nez v$r2, :check1
