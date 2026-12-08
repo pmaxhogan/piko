@@ -43,3 +43,13 @@ jobs:
           GITHUB_ACTOR: ${{ github.actor }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: ./gradlew :patches:buildAndroid --no-daemon --console=plain
+
+      # The built bundle, so a branch can be tried against the stock APKs before
+      # it reaches main (a push to main publishes a release at once).
+      - name: Upload the .mpp
+        uses: actions/upload-artifact@v7
+        with:
+          name: piko-mpp
+          path: patches/build/libs/patches-*.mpp
+          if-no-files-found: error
+          retention-days: 7
